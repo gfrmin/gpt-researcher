@@ -17,6 +17,7 @@ async def write_report_introduction(
     websocket=None,
     cost_callback: callable = None,
     prompt_family: type[PromptFamily] | PromptFamily = PromptFamily,
+    credence_manager=None,
     **kwargs
 ) -> str:
     """
@@ -52,6 +53,8 @@ async def write_report_introduction(
             max_tokens=config.smart_token_limit,
             llm_kwargs=config.llm_kwargs,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="introduction_writing",
             **kwargs
         )
         return introduction
@@ -68,6 +71,7 @@ async def write_conclusion(
     websocket=None,
     cost_callback: callable = None,
     prompt_family: type[PromptFamily] | PromptFamily = PromptFamily,
+    credence_manager=None,
     **kwargs
 ) -> str:
     """
@@ -104,6 +108,8 @@ async def write_conclusion(
             max_tokens=config.smart_token_limit,
             llm_kwargs=config.llm_kwargs,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="conclusion_writing",
             **kwargs
         )
         return conclusion
@@ -119,6 +125,7 @@ async def summarize_url(
     config: Config,
     websocket=None,
     cost_callback: callable = None,
+    credence_manager=None,
     **kwargs
 ) -> str:
     """
@@ -149,6 +156,8 @@ async def summarize_url(
             max_tokens=config.smart_token_limit,
             llm_kwargs=config.llm_kwargs,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="summarize",
             **kwargs
         )
         return summary
@@ -166,6 +175,7 @@ async def generate_draft_section_titles(
     websocket=None,
     cost_callback: callable = None,
     prompt_family: type[PromptFamily] | PromptFamily = PromptFamily,
+    credence_manager=None,
     **kwargs
 ) -> List[str]:
     """
@@ -198,6 +208,8 @@ async def generate_draft_section_titles(
             max_tokens=config.smart_token_limit,
             llm_kwargs=config.llm_kwargs,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="subtopic_generation",
             **kwargs
         )
         return section_titles.split("\n")
@@ -223,6 +235,7 @@ async def generate_report(
     headers=None,
     prompt_family: type[PromptFamily] | PromptFamily = PromptFamily,
     available_images: list = None,
+    credence_manager=None,
     **kwargs
 ):
     """
@@ -285,6 +298,8 @@ Place each image on its own line after the relevant section header or paragraph.
             max_tokens=cfg.smart_token_limit,
             llm_kwargs=cfg.llm_kwargs,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="report_writing",
             **kwargs
         )
     except Exception:
@@ -301,9 +316,15 @@ Place each image on its own line after the relevant section header or paragraph.
                 max_tokens=cfg.smart_token_limit,
                 llm_kwargs=cfg.llm_kwargs,
                 cost_callback=cost_callback,
+                credence_manager=credence_manager,
+                task_hint="report_writing",
                 **kwargs
             )
         except Exception as e:
             print(f"Error in generate_report: {e}")
+
+    # Report outcome to credence manager for learning
+    if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+        credence_manager.report_llm_outcome(bool(report) and len(report) > 200)
 
     return report

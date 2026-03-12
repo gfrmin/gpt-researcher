@@ -154,6 +154,8 @@ class MCPToolSelector:
                 llm_provider=self.cfg.strategic_llm_provider,
                 llm_kwargs=self.cfg.llm_kwargs,
                 cost_callback=self.researcher.add_costs if self.researcher and hasattr(self.researcher, 'add_costs') else None,
+                credence_manager=getattr(self.researcher, 'credence_manager', None) if self.researcher else None,
+                task_hint="query_planning",
             )
             return result
         except Exception as e:

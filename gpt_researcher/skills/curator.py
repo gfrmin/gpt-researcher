@@ -69,9 +69,17 @@ class SourceCurator:
                 llm_provider=self.researcher.cfg.smart_llm_provider,
                 llm_kwargs=self.researcher.cfg.llm_kwargs,
                 cost_callback=self.researcher.add_costs,
+                credence_manager=getattr(self.researcher, 'credence_manager', None),
+                task_hint="source_curation",
             )
 
             curated_sources = json.loads(response)
+
+            # Report outcome to credence manager for learning
+            cm = getattr(self.researcher, 'credence_manager', None)
+            if cm and hasattr(cm, 'report_llm_outcome'):
+                cm.report_llm_outcome(isinstance(curated_sources, list) and len(curated_sources) > 0)
+
             print(f"\n\nFinal Curated sources {len(source_data)} sources: {curated_sources}")
 
             if self.researcher.verbose:

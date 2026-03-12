@@ -44,6 +44,7 @@ class ReportGenerator:
             "websocket": self.researcher.websocket,
             "cfg": self.researcher.cfg,
             "headers": self.researcher.headers,
+            "credence_manager": getattr(self.researcher, 'credence_manager', None),
         }
 
     async def write_report(self, existing_headers: list = [], relevant_written_contents: list = [], ext_context=None, custom_prompt="", available_images: list = None) -> str:
@@ -146,6 +147,7 @@ class ReportGenerator:
             cost_callback=self.researcher.add_costs,
             websocket=self.researcher.websocket,
             prompt_family=self.researcher.prompt_family,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
             **self.researcher.kwargs
         )
 
@@ -177,6 +179,7 @@ class ReportGenerator:
             websocket=self.researcher.websocket,
             cost_callback=self.researcher.add_costs,
             prompt_family=self.researcher.prompt_family,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
             **self.researcher.kwargs
         )
 
@@ -238,6 +241,7 @@ class ReportGenerator:
             config=self.researcher.cfg,
             cost_callback=self.researcher.add_costs,
             prompt_family=self.researcher.prompt_family,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
             **self.researcher.kwargs
         )
 

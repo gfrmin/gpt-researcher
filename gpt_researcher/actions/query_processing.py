@@ -42,6 +42,7 @@ async def generate_sub_queries(
     cfg: Config,
     cost_callback: callable = None,
     prompt_family: type[PromptFamily] | PromptFamily = PromptFamily,
+    credence_manager=None,
     **kwargs
 ) -> List[str]:
     """
@@ -77,6 +78,8 @@ async def generate_sub_queries(
             llm_kwargs=cfg.llm_kwargs,
             reasoning_effort=ReasoningEfforts.Medium.value,
             cost_callback=cost_callback,
+            credence_manager=credence_manager,
+            task_hint="query_planning",
             **kwargs
         )
     except Exception as e:
@@ -90,6 +93,8 @@ async def generate_sub_queries(
                 llm_provider=cfg.strategic_llm_provider,
                 llm_kwargs=cfg.llm_kwargs,
                 cost_callback=cost_callback,
+                credence_manager=credence_manager,
+                task_hint="query_planning",
                 **kwargs
             )
             logger.warning(f"Retrying with max_tokens={cfg.strategic_token_limit} successful.")
@@ -104,10 +109,18 @@ async def generate_sub_queries(
                 llm_provider=cfg.smart_llm_provider,
                 llm_kwargs=cfg.llm_kwargs,
                 cost_callback=cost_callback,
+                credence_manager=credence_manager,
+                task_hint="query_planning",
                 **kwargs
             )
 
-    return json_repair.loads(response)
+    parsed = json_repair.loads(response)
+
+    # Report outcome to credence manager for learning
+    if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+        credence_manager.report_llm_outcome(isinstance(parsed, list) and len(parsed) > 0)
+
+    return parsed
 
 async def plan_research_outline(
     query: str,
@@ -118,6 +131,7 @@ async def plan_research_outline(
     report_type: str,
     cost_callback: callable = None,
     retriever_names: List[str] = None,
+    credence_manager=None,
     **kwargs
 ) -> List[str]:
     """
@@ -163,6 +177,7 @@ async def plan_research_outline(
         search_results,
         cfg,
         cost_callback,
+        credence_manager=credence_manager,
         **kwargs
     )
 

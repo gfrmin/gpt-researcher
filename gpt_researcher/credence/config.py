@@ -4,11 +4,11 @@ from __future__ import annotations
 
 # Config keys added to GPT-Researcher's BaseConfig / DEFAULT_CONFIG
 CREDENCE_DEFAULTS = {
-    "CREDENCE_ENABLED": False,
+    "CREDENCE_ENABLED": True,
     "CREDENCE_STATE_PATH": ".credence_state.json",
     "CREDENCE_RETRIEVER_ROUTING": True,
-    "CREDENCE_LLM_ROUTING": False,
-    "CREDENCE_SEARCH_DEPTH_OPT": False,
+    "CREDENCE_LLM_ROUTING": True,
+    "CREDENCE_SEARCH_DEPTH_OPT": True,
     "CREDENCE_LATENCY_WEIGHT": 0.0,
     "CREDENCE_VERBOSE": False,
 }

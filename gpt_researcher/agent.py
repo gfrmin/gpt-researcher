@@ -375,6 +375,7 @@ class GPTResearcher:
                 cost_callback=self.add_costs,
                 headers=self.headers,
                 prompt_family=self.prompt_family,
+                credence_manager=self.credence_manager,
                 **self.kwargs,
                 # **filtered_kwargs
             )
@@ -554,7 +555,9 @@ class GPTResearcher:
             llm_provider=self.cfg.smart_llm_provider,
             max_tokens=self.cfg.smart_token_limit,
             llm_kwargs=self.cfg.llm_kwargs,
-            cost_callback=self.add_costs
+            cost_callback=self.add_costs,
+            credence_manager=self.credence_manager,
+            task_hint="summarize",
         )
 
         return summary

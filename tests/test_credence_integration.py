@@ -84,8 +84,8 @@ def make_mock_cfg(**overrides):
     cfg.credence_enabled = True
     cfg.credence_state_path = tempfile.mktemp(suffix=".json")
     cfg.credence_retriever_routing = True
-    cfg.credence_llm_routing = False
-    cfg.credence_search_depth_opt = False
+    cfg.credence_llm_routing = True
+    cfg.credence_search_depth_opt = True
     cfg.credence_latency_weight = 0.0
     cfg.credence_verbose = False
     cfg.fast_llm_model = "gpt-4o-mini"
@@ -219,9 +219,9 @@ class TestCredenceConfig:
     def test_defaults(self):
         cfg = MagicMock(spec=[])  # No attributes
         result = get_credence_config(cfg)
-        assert result["credence_enabled"] is False
+        assert result["credence_enabled"] is True
         assert result["credence_retriever_routing"] is True
-        assert result["credence_llm_routing"] is False
+        assert result["credence_llm_routing"] is True
 
     def test_from_config_object(self):
         cfg = make_mock_cfg()
@@ -486,17 +486,17 @@ class TestCredenceManager:
         # With only 1 retriever, routing should be skipped
         assert mgr.retriever_router is None
 
-    def test_llm_router_disabled_by_default(self):
+    def test_llm_router_enabled_by_default(self):
         cfg = make_mock_cfg()
         from gpt_researcher.credence.manager import CredenceManager
         mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
-        assert mgr.llm_router is None
+        assert mgr.llm_router is not None
 
-    def test_llm_router_enabled(self):
-        cfg = make_mock_cfg(credence_llm_routing=True)
+    def test_llm_router_disabled(self):
+        cfg = make_mock_cfg(credence_llm_routing=False)
         from gpt_researcher.credence.manager import CredenceManager
         mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
-        assert mgr.llm_router is not None
+        assert mgr.llm_router is None
 
     def test_llm_routing(self):
         cfg = make_mock_cfg(credence_llm_routing=True)
@@ -510,17 +510,17 @@ class TestCredenceManager:
             assert isinstance(provider, str)
             assert isinstance(model, str)
 
-    def test_depth_optimizer_disabled_by_default(self):
+    def test_depth_optimizer_enabled_by_default(self):
         cfg = make_mock_cfg()
         from gpt_researcher.credence.manager import CredenceManager
         mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
-        assert mgr.depth_optimizer is None
+        assert mgr.depth_optimizer is not None
 
-    def test_depth_optimizer_enabled(self):
-        cfg = make_mock_cfg(credence_search_depth_opt=True)
+    def test_depth_optimizer_disabled(self):
+        cfg = make_mock_cfg(credence_search_depth_opt=False)
         from gpt_researcher.credence.manager import CredenceManager
         mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
-        assert mgr.depth_optimizer is not None
+        assert mgr.depth_optimizer is None
 
     def test_should_continue_searching(self):
         cfg = make_mock_cfg(credence_search_depth_opt=True)
@@ -626,3 +626,132 @@ class TestSearchDepthOptimizer:
         for tool in opt.tools:
             assert hasattr(tool, "update_coverage")
             assert hasattr(tool, "_cov_alpha")
+
+
+# --- LLM Routing Wiring Tests ---
+
+
+class TestLLMRoutingWiring:
+    """Tests that credence_manager and task_hint are properly threaded
+    through the call hierarchy to create_chat_completion."""
+
+    def test_create_chat_completion_accepts_credence_params(self):
+        """create_chat_completion signature accepts credence_manager and task_hint."""
+        import inspect
+        from gpt_researcher.utils.llm import create_chat_completion
+        sig = inspect.signature(create_chat_completion)
+        assert "credence_manager" in sig.parameters
+        assert "task_hint" in sig.parameters
+
+    def test_generate_sub_queries_accepts_credence_manager(self):
+        """generate_sub_queries signature accepts credence_manager."""
+        import inspect
+        from gpt_researcher.actions.query_processing import generate_sub_queries
+        sig = inspect.signature(generate_sub_queries)
+        assert "credence_manager" in sig.parameters
+
+    def test_plan_research_outline_accepts_credence_manager(self):
+        """plan_research_outline signature accepts credence_manager."""
+        import inspect
+        from gpt_researcher.actions.query_processing import plan_research_outline
+        sig = inspect.signature(plan_research_outline)
+        assert "credence_manager" in sig.parameters
+
+    def test_choose_agent_accepts_credence_manager(self):
+        """choose_agent signature accepts credence_manager."""
+        import inspect
+        from gpt_researcher.actions.agent_creator import choose_agent
+        sig = inspect.signature(choose_agent)
+        assert "credence_manager" in sig.parameters
+
+    def test_report_generation_functions_accept_credence_manager(self):
+        """All report generation functions accept credence_manager."""
+        import inspect
+        from gpt_researcher.actions.report_generation import (
+            generate_draft_section_titles,
+            generate_report,
+            summarize_url,
+            write_conclusion,
+            write_report_introduction,
+        )
+        for fn in [write_report_introduction, write_conclusion, summarize_url,
+                    generate_draft_section_titles, generate_report]:
+            sig = inspect.signature(fn)
+            assert "credence_manager" in sig.parameters, f"{fn.__name__} missing credence_manager"
+
+    def test_route_llm_called_when_credence_params_present(self):
+        """route_llm should be called when both credence_manager and task_hint are provided."""
+        cfg = make_mock_cfg(credence_llm_routing=True)
+        from gpt_researcher.credence.manager import CredenceManager
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
+
+        result = mgr.route_llm("summarize", "Simple text to summarize")
+        # Should return a (provider, model) tuple or None — either is fine
+        if result is not None:
+            provider, model = result
+            assert isinstance(provider, str)
+            assert isinstance(model, str)
+
+    def test_route_llm_returns_none_when_disabled(self):
+        """route_llm should return None when LLM routing is disabled."""
+        cfg = make_mock_cfg(credence_llm_routing=False)
+        from gpt_researcher.credence.manager import CredenceManager
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
+
+        result = mgr.route_llm("summarize", "Simple text")
+        assert result is None
+
+    def test_report_llm_outcome(self):
+        """report_llm_outcome should not raise."""
+        cfg = make_mock_cfg(credence_llm_routing=True)
+        from gpt_researcher.credence.manager import CredenceManager
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
+
+        mgr.route_llm("report_writing", "Test context")
+        mgr.report_llm_outcome(True)
+        mgr.report_llm_outcome(False)
+
+    def test_llm_routing_state_persistence(self):
+        """LLM routing state should be persisted and restored."""
+        state_path = tempfile.mktemp(suffix=".json")
+        cfg = make_mock_cfg(credence_llm_routing=True, credence_state_path=state_path)
+        from gpt_researcher.credence.manager import CredenceManager
+
+        # Create manager, do routing, save state
+        mgr1 = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
+        mgr1.route_llm("summarize", "Test context")
+        mgr1.report_llm_outcome(True)
+
+        # State file should exist and contain LLM state
+        assert os.path.exists(state_path)
+        with open(state_path) as f:
+            state = json.load(f)
+        assert "llm" in state
+        assert "reliability_table" in state["llm"]
+        assert "coverage_alpha" in state["llm"]
+        assert "coverage_beta" in state["llm"]
+
+        # Load into new manager
+        mgr2 = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB])
+        assert mgr2.llm_router is not None
+
+        os.unlink(state_path)
+
+    def test_all_task_hints_are_valid(self):
+        """All task hints used in the codebase should map to known categories."""
+        from gpt_researcher.credence.llm_tool import _TASK_CATEGORIES
+        expected_hints = [
+            "summarize", "report_writing", "query_planning",
+            "agent_selection", "subtopic_generation", "source_curation",
+            "conclusion_writing", "introduction_writing",
+        ]
+        for hint in expected_hints:
+            assert hint in _TASK_CATEGORIES, f"task_hint '{hint}' not in _TASK_CATEGORIES"
+
+    def test_credence_defaults_all_phases_enabled(self):
+        """All three phases should be enabled by default."""
+        from gpt_researcher.credence.config import CREDENCE_DEFAULTS
+        assert CREDENCE_DEFAULTS["CREDENCE_ENABLED"] is True
+        assert CREDENCE_DEFAULTS["CREDENCE_RETRIEVER_ROUTING"] is True
+        assert CREDENCE_DEFAULTS["CREDENCE_LLM_ROUTING"] is True
+        assert CREDENCE_DEFAULTS["CREDENCE_SEARCH_DEPTH_OPT"] is True

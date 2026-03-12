@@ -75,7 +75,9 @@ class DeepResearchSkill:
             llm_provider=self.researcher.cfg.strategic_llm_provider,
             model=self.researcher.cfg.strategic_llm_model,
             reasoning_effort=self.researcher.cfg.reasoning_effort,
-            temperature=0.4
+            temperature=0.4,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
+            task_hint="query_planning",
         )
 
         lines = response.split('\n')
@@ -130,7 +132,9 @@ Format each question on a new line starting with 'Question: '"""}
             llm_provider=self.researcher.cfg.strategic_llm_provider,
             model=self.researcher.cfg.strategic_llm_model,
             reasoning_effort=ReasoningEfforts.High.value,
-            temperature=0.4
+            temperature=0.4,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
+            task_hint="query_planning",
         )
 
         questions = [q.replace('Question:', '').strip()
@@ -152,7 +156,9 @@ Format each question on a new line starting with 'Question: '"""}
             model=self.researcher.cfg.strategic_llm_model,
             temperature=0.4,
             reasoning_effort=ReasoningEfforts.High.value,
-            max_tokens=1000
+            max_tokens=1000,
+            credence_manager=getattr(self.researcher, 'credence_manager', None),
+            task_hint="query_planning",
         )
 
         lines = response.split('\n')

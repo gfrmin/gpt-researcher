@@ -237,6 +237,8 @@ Return 2-3 visualization concepts as a JSON array:"""
                 max_tokens=1000,
                 llm_kwargs=self.cfg.llm_kwargs,
                 cost_callback=self.researcher.add_costs,
+                credence_manager=getattr(self.researcher, 'credence_manager', None),
+                task_hint="summarize",
             )
             
             # Parse JSON response
@@ -307,6 +309,8 @@ Return 2-3 visualization concepts as a JSON array:"""
                 websocket=None,
                 max_tokens=1500,
                 llm_kwargs=self.cfg.llm_kwargs,
+                credence_manager=getattr(self.researcher, 'credence_manager', None),
+                task_hint="summarize",
             )
             
             # Parse the response

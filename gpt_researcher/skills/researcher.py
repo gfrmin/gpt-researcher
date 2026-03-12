@@ -822,11 +822,18 @@ class ResearchConductor:
                 search_urls = [url.get("href") for url in search_results if url.get("href")]
                 new_search_urls.extend(search_urls)
 
-                # Phase 1 feedback: report retriever quality
+                # Phase 1 feedback: report retriever quality + coverage learning
                 if credence and credence.enabled and credence.retriever_router:
                     from ..credence.feedback import evaluate_retriever_quality
-                    quality = evaluate_retriever_quality(search_results)
+                    quality = evaluate_retriever_quality(search_results, query=query)
                     credence.report_retriever_outcome(quality)
+                    # Update coverage posteriors using category distribution
+                    import numpy as np
+                    cat_answer = credence.category_router.solve(
+                        query, candidates=credence._categories,
+                    )
+                    cat_posterior = np.array(cat_answer.answer_posterior)
+                    credence.update_coverage(cat_posterior, quality)
             except Exception as e:
                 self.logger.error(f"Error searching with {retriever_class.__name__}: {e}")
                 # Report failure to credence

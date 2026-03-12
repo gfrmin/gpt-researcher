@@ -7,14 +7,33 @@ converting them into binary correct/incorrect signals for Router.report_outcome(
 from __future__ import annotations
 
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+_STOP_WORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "do", "does", "did", "will", "would", "shall",
+    "should", "may", "might", "must", "can", "could", "of", "in", "to",
+    "for", "with", "on", "at", "by", "from", "as", "into", "through",
+    "and", "but", "or", "not", "so", "if", "when", "what", "which",
+    "who", "how", "this", "that", "it", "its", "they", "them", "their",
+    "we", "you", "your", "he", "she", "his", "her", "my", "our",
+})
+
+
+def _extract_keywords(text: str) -> frozenset[str]:
+    return frozenset(
+        t for t in re.findall(r"[a-z]{3,}", text.lower()) if t not in _STOP_WORDS
+    )
 
 
 def evaluate_retriever_quality(
     search_results: list[dict],
     min_results: int = 2,
     min_avg_content_length: int = 100,
+    query: str | None = None,
+    min_keyword_overlap: float = 0.3,
 ) -> bool:
     """Evaluate whether a retriever's results were useful.
 
@@ -22,6 +41,8 @@ def evaluate_retriever_quality(
         search_results: List of result dicts with 'href' and 'body' keys
         min_results: Minimum number of results for "good" quality
         min_avg_content_length: Minimum average content length for "good"
+        query: Optional query text for keyword overlap scoring
+        min_keyword_overlap: Minimum |query_kw ∩ result_kw| / |query_kw| (if query provided)
 
     Returns:
         True if results meet quality thresholds
@@ -35,7 +56,20 @@ def evaluate_retriever_quality(
     total_content = sum(len(r.get("body", "")) for r in search_results)
     avg_content = total_content / len(search_results)
 
-    return avg_content >= min_avg_content_length
+    if avg_content < min_avg_content_length:
+        return False
+
+    # Keyword overlap check (optional, backward-compatible)
+    if query is not None:
+        query_kw = _extract_keywords(query)
+        if query_kw:
+            result_text = " ".join(r.get("body", "") for r in search_results)
+            result_kw = _extract_keywords(result_text)
+            overlap = len(query_kw & result_kw) / len(query_kw)
+            if overlap < min_keyword_overlap:
+                return False
+
+    return True
 
 
 def evaluate_context_quality(

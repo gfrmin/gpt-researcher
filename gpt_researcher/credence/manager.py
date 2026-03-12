@@ -1,7 +1,9 @@
 """CredenceManager: owns Router instances and manages state persistence.
 
 Central coordinator for all three integration phases. Each phase uses
-a separate Router instance. State is persisted to JSON for cross-session learning.
+a separate Router instance. A CategoryRouter (itself a Router) replaces
+static category inference with Bayesian-updated category posteriors.
+State is persisted to JSON for cross-session learning.
 """
 
 from __future__ import annotations
@@ -10,14 +12,20 @@ import json
 import logging
 from pathlib import Path
 
-from credence.inference.voi import ScoringRule
+import numpy as np
+from credence.inference.voi import ScoringRule, ToolConfig
 from credence_router.router import Router
 
-from .categories import RESEARCH_CATEGORIES
+from .categories import (
+    RESEARCH_CATEGORIES,
+    CategoryKeywordTool,
+    LLMCategoryClassifierTool,
+    _PATTERNS,
+)
 from .config import get_credence_config
-from .retriever_tool import RetrieverTool
-from .llm_tool import LLMTool
 from .depth_optimizer import SearchDepthOptimizer
+from .llm_tool import LLMTool
+from .retriever_tool import RetrieverTool
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +35,7 @@ class CredenceManager:
 
     Initialized from a GPT-Researcher Config object. Handles state
     persistence so learned reliability accumulates across research tasks.
+    Uses a CategoryRouter for Bayesian category inference.
     """
 
     def __init__(self, cfg, retriever_classes: list | None = None):
@@ -43,15 +52,27 @@ class CredenceManager:
         self._latency_weight = self._cred_cfg["credence_latency_weight"]
         self._verbose = self._cred_cfg["credence_verbose"]
 
+        # Track last-used tool index for coverage updates
+        self._last_retriever_idx: int | None = None
+        self._last_llm_idx: int | None = None
+
+        # CategoryRouter: credence-router for category inference itself
+        self.category_router = self._build_category_router(cfg)
+
+        # Build category inference function from the CategoryRouter
+        category_infer_fn = self._make_category_infer_fn()
+
         # Phase 1: Retriever routing
         self.retriever_router: Router | None = None
+        self._retriever_tools: list[RetrieverTool] = []
         if self._cred_cfg["credence_retriever_routing"] and retriever_classes:
-            self._init_retriever_router(retriever_classes)
+            self._init_retriever_router(retriever_classes, category_infer_fn)
 
         # Phase 2: LLM model routing
         self.llm_router: Router | None = None
+        self._llm_tools: list[LLMTool] = []
         if self._cred_cfg["credence_llm_routing"]:
-            self._init_llm_router(cfg)
+            self._init_llm_router(cfg, category_infer_fn)
 
         # Phase 3: Search depth optimization
         self.depth_optimizer: SearchDepthOptimizer | None = None
@@ -76,7 +97,31 @@ class CredenceManager:
     def enabled(self) -> bool:
         return self._cred_cfg["credence_enabled"]
 
-    def _init_retriever_router(self, retriever_classes: list) -> None:
+    def _build_category_router(self, cfg) -> Router:
+        """Build a Router whose candidates are research categories."""
+        keyword_tools = [
+            CategoryKeywordTool(cat, pattern, self._categories)
+            for cat, pattern in _PATTERNS.items()
+        ]
+        llm_tool = LLMCategoryClassifierTool(self._categories, cfg)
+
+        return Router(
+            tools=keyword_tools + [llm_tool],
+            categories=("classification",),
+            latency_weight=self._latency_weight,
+        )
+
+    def _make_category_infer_fn(self):
+        """Return a category inference function backed by the CategoryRouter."""
+        def infer(question_text: str):
+            answer = self.category_router.solve(
+                question_text,
+                candidates=self._categories,
+            )
+            return np.array(answer.answer_posterior)
+        return infer
+
+    def _init_retriever_router(self, retriever_classes: list, category_infer_fn) -> None:
         """Initialize Phase 1 retriever router."""
         # Filter out MCP retrievers — they're handled separately
         non_mcp = [
@@ -87,19 +132,20 @@ class CredenceManager:
             logger.info("Fewer than 2 non-MCP retrievers, skipping retriever routing")
             return
 
-        tools = [RetrieverTool(rc, self._categories) for rc in non_mcp]
+        self._retriever_tools = [RetrieverTool(rc, self._categories) for rc in non_mcp]
         scoring = ScoringRule(reward_correct=0.01, penalty_wrong=-0.005, reward_abstain=0.0)
 
         self.retriever_router = Router(
-            tools=tools,
+            tools=self._retriever_tools,
             categories=self._categories,
             scoring=scoring,
             latency_weight=self._latency_weight,
+            category_infer_fn=category_infer_fn,
         )
         if self._verbose:
-            logger.info(f"Retriever router: {[t.name for t in tools]}")
+            logger.info(f"Retriever router: {[t.name for t in self._retriever_tools]}")
 
-    def _init_llm_router(self, cfg) -> None:
+    def _init_llm_router(self, cfg, category_infer_fn) -> None:
         """Initialize Phase 2 LLM model router."""
         tiers = []
         if hasattr(cfg, "fast_llm_model") and cfg.fast_llm_model:
@@ -113,6 +159,7 @@ class CredenceManager:
             logger.info("Fewer than 2 LLM tiers configured, skipping LLM routing")
             return
 
+        self._llm_tools = tiers
         scoring = ScoringRule(reward_correct=0.01, penalty_wrong=-0.005, reward_abstain=0.0)
 
         self.llm_router = Router(
@@ -120,6 +167,7 @@ class CredenceManager:
             categories=self._categories,
             scoring=scoring,
             latency_weight=self._latency_weight,
+            category_infer_fn=category_infer_fn,
         )
         self._llm_tier_models = {t.name: t._model_name for t in tiers}
         self._llm_tier_providers = {}
@@ -169,10 +217,12 @@ class CredenceManager:
             logger.info(f"Retriever routing for '{query[:50]}...': {answer.reasoning}")
 
         if answer.choice is not None:
+            self._last_retriever_idx = answer.choice
             # Return the chosen retriever + MCP retrievers
             chosen = [non_mcp[answer.choice]]
             return chosen + mcp
         else:
+            self._last_retriever_idx = None
             # Abstained — use all retrievers
             return retriever_classes
 
@@ -181,6 +231,31 @@ class CredenceManager:
         if self.retriever_router:
             self.retriever_router.report_outcome(correct)
             self._save_state()
+
+    def update_coverage(
+        self, category_posterior: np.ndarray, was_useful: bool,
+    ) -> None:
+        """Update Beta coverage posteriors on the last-used retriever tool."""
+        if self._last_retriever_idx is not None and self._retriever_tools:
+            tool = self._retriever_tools[self._last_retriever_idx]
+            tool.update_coverage(category_posterior, was_useful)
+            # Refresh the Router's cached ToolConfig
+            if self.retriever_router:
+                old = self.retriever_router._tool_configs[self._last_retriever_idx]
+                self.retriever_router._tool_configs[self._last_retriever_idx] = ToolConfig(
+                    cost=old.cost,
+                    coverage_by_category=tool.coverage(self._categories),
+                )
+            self._save_state()
+
+    def report_category_outcome(self, correct: bool) -> None:
+        """Report whether category classification was correct.
+
+        Updates the CategoryRouter's reliability table so keyword/LLM tools
+        learn which are accurate classifiers.
+        """
+        self.category_router.report_outcome(correct)
+        self._save_state()
 
     def route_llm(
         self,
@@ -245,25 +320,54 @@ class CredenceManager:
             self._save_state()
 
     def _save_state(self) -> None:
-        """Persist all router states to disk."""
+        """Persist all router states to disk, including coverage Betas."""
         state = {}
+
+        # Category router state
+        state["category_router"] = {
+            "reliability_table": self.category_router._agent.reliability_table.tolist(),
+        }
+
         if self.retriever_router:
+            coverage_alpha = {
+                t.name: t._cov_alpha.tolist() for t in self._retriever_tools
+            }
+            coverage_beta = {
+                t.name: t._cov_beta.tolist() for t in self._retriever_tools
+            }
             state["retriever"] = {
                 "reliability_table": self.retriever_router._agent.reliability_table.tolist(),
                 "tool_names": [t.name for t in self.retriever_router._tools],
                 "categories": list(self._categories),
+                "coverage_alpha": coverage_alpha,
+                "coverage_beta": coverage_beta,
             }
+
         if self.llm_router:
+            coverage_alpha = {
+                t.name: t._cov_alpha.tolist() for t in self._llm_tools
+            }
+            coverage_beta = {
+                t.name: t._cov_beta.tolist() for t in self._llm_tools
+            }
             state["llm"] = {
                 "reliability_table": self.llm_router._agent.reliability_table.tolist(),
                 "tool_names": [t.name for t in self.llm_router._tools],
                 "categories": list(self._categories),
+                "coverage_alpha": coverage_alpha,
+                "coverage_beta": coverage_beta,
             }
+
         if self.depth_optimizer:
+            depth_tools = self.depth_optimizer.tools
+            coverage_alpha = {t.name: t._cov_alpha.tolist() for t in depth_tools}
+            coverage_beta = {t.name: t._cov_beta.tolist() for t in depth_tools}
             state["depth"] = {
                 "reliability_table": self.depth_optimizer.router._agent.reliability_table.tolist(),
                 "tool_names": [t.name for t in self.depth_optimizer.router._tools],
                 "categories": list(self._categories),
+                "coverage_alpha": coverage_alpha,
+                "coverage_beta": coverage_beta,
             }
 
         if state:
@@ -272,7 +376,7 @@ class CredenceManager:
                 logger.info(f"Saved credence state to {self._state_path}")
 
     def _load_state(self) -> None:
-        """Restore router states from disk."""
+        """Restore router states from disk, including coverage Betas."""
         if not self._state_path.exists():
             return
 
@@ -282,34 +386,81 @@ class CredenceManager:
             logger.warning(f"Could not load credence state: {e}")
             return
 
-        import numpy as np
+        # Category router
+        if "category_router" in state:
+            try:
+                self.category_router._agent.reliability_table = np.array(
+                    state["category_router"]["reliability_table"], dtype=np.float64,
+                )
+                if self._verbose:
+                    logger.info("Restored category router state")
+            except (ValueError, KeyError) as e:
+                logger.warning(f"Could not restore category router state: {e}")
 
+        # Retriever router
         if "retriever" in state and self.retriever_router:
             try:
                 self.retriever_router._agent.reliability_table = np.array(
                     state["retriever"]["reliability_table"], dtype=np.float64,
                 )
+                # Restore coverage Betas
+                cov_alpha = state["retriever"].get("coverage_alpha", {})
+                cov_beta = state["retriever"].get("coverage_beta", {})
+                for tool in self._retriever_tools:
+                    if tool.name in cov_alpha:
+                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+                    if tool.name in cov_beta:
+                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+                # Refresh ToolConfigs with restored coverage
+                self._refresh_tool_configs(self.retriever_router, self._retriever_tools)
                 if self._verbose:
                     logger.info("Restored retriever router state")
             except (ValueError, KeyError) as e:
                 logger.warning(f"Could not restore retriever state: {e}")
 
+        # LLM router
         if "llm" in state and self.llm_router:
             try:
                 self.llm_router._agent.reliability_table = np.array(
                     state["llm"]["reliability_table"], dtype=np.float64,
                 )
+                cov_alpha = state["llm"].get("coverage_alpha", {})
+                cov_beta = state["llm"].get("coverage_beta", {})
+                for tool in self._llm_tools:
+                    if tool.name in cov_alpha:
+                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+                    if tool.name in cov_beta:
+                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+                self._refresh_tool_configs(self.llm_router, self._llm_tools)
                 if self._verbose:
                     logger.info("Restored LLM router state")
             except (ValueError, KeyError) as e:
                 logger.warning(f"Could not restore LLM state: {e}")
 
+        # Depth optimizer
         if "depth" in state and self.depth_optimizer:
             try:
                 self.depth_optimizer.router._agent.reliability_table = np.array(
                     state["depth"]["reliability_table"], dtype=np.float64,
                 )
+                cov_alpha = state["depth"].get("coverage_alpha", {})
+                cov_beta = state["depth"].get("coverage_beta", {})
+                for tool in self.depth_optimizer.tools:
+                    if tool.name in cov_alpha:
+                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+                    if tool.name in cov_beta:
+                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+                self._refresh_tool_configs(self.depth_optimizer.router, self.depth_optimizer.tools)
                 if self._verbose:
                     logger.info("Restored depth optimizer state")
             except (ValueError, KeyError) as e:
                 logger.warning(f"Could not restore depth state: {e}")
+
+    def _refresh_tool_configs(self, router: Router, tools) -> None:
+        """Refresh Router's cached ToolConfigs from tools' current coverage."""
+        for idx, tool in enumerate(tools):
+            old = router._tool_configs[idx]
+            router._tool_configs[idx] = ToolConfig(
+                cost=old.cost,
+                coverage_by_category=tool.coverage(self._categories),
+            )

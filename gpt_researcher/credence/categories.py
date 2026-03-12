@@ -1,16 +1,20 @@
 """Research-specific categories for credence-router integration.
 
 Extends credence-agents' base categories with research-domain categories
-used for retriever and LLM routing.
+used for retriever and LLM routing. Provides CategoryKeywordTool and
+LLMCategoryClassifierTool for the CategoryRouter.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 
 import numpy as np
 from numpy.typing import NDArray
+
+logger = logging.getLogger(__name__)
 
 RESEARCH_CATEGORIES = (
     "scientific",
@@ -93,3 +97,95 @@ def make_research_category_infer_fn(
         return weights / weights.sum()
 
     return infer
+
+
+class CategoryKeywordTool:
+    """Votes for a specific category when its keywords match the query.
+
+    Used as a tool in the CategoryRouter. Each instance wraps one regex
+    pattern and votes for the corresponding category on match, or abstains.
+    """
+
+    def __init__(self, category_name: str, pattern: re.Pattern, categories: tuple[str, ...]):
+        self._category = category_name
+        self._pattern = pattern
+        self._categories = categories
+
+    @property
+    def name(self) -> str:
+        return f"{self._category}_keywords"
+
+    @property
+    def cost(self) -> float:
+        return 0.0
+
+    @property
+    def latency(self) -> float:
+        return 0.0
+
+    def query(self, question: str, candidates: tuple[str, ...]) -> int | None:
+        if self._pattern.search(question):
+            try:
+                return candidates.index(self._category)
+            except ValueError:
+                return None
+        return None
+
+    def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
+        return np.ones(len(categories), dtype=np.float64)
+
+
+class LLMCategoryClassifierTool:
+    """Uses a fast LLM to classify query category. High cost, high accuracy.
+
+    VOI naturally gates this tool — it's only invoked when keyword tools
+    produce low-confidence results and the expected value of better category
+    inference exceeds the LLM cost.
+    """
+
+    def __init__(self, categories: tuple[str, ...], cfg):
+        self._categories = categories
+        self._cfg = cfg
+
+    @property
+    def name(self) -> str:
+        return "llm_classifier"
+
+    @property
+    def cost(self) -> float:
+        return 0.003
+
+    @property
+    def latency(self) -> float:
+        return 1.0
+
+    def query(self, question: str, candidates: tuple[str, ...]) -> int | None:
+        try:
+            from litellm import completion
+        except ImportError:
+            logger.warning("litellm not available for LLM category classification")
+            return None
+
+        model = getattr(self._cfg, "fast_llm_model", "gpt-4o-mini")
+        prompt = (
+            f"Classify this research query into exactly one category.\n"
+            f"Categories: {', '.join(candidates)}\n"
+            f"Query: {question}\n"
+            f"Respond with ONLY the category name, nothing else."
+        )
+        try:
+            response = completion(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=20,
+                temperature=0.0,
+            )
+            category = response.choices[0].message.content.strip().lower()
+            if category in candidates:
+                return candidates.index(category)
+        except Exception as e:
+            logger.warning(f"LLM category classification failed: {e}")
+        return None
+
+    def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
+        return np.ones(len(categories), dtype=np.float64)

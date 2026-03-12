@@ -2,6 +2,7 @@
 
 Phase 2: Routes each LLM call to the optimal model tier (fast vs smart vs strategic)
 based on task complexity, learned per-category reliability, and cost.
+Coverage priors are Beta-distributed and learnable from feedback.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ _STOP_WORDS = frozenset({
     "we", "you", "your", "he", "she", "his", "her", "my", "our",
 })
 
+_PRIOR_STRENGTH = 10.0
+
 
 def _extract_keywords(text: str) -> frozenset[str]:
     return frozenset(
@@ -69,7 +72,7 @@ class LLMTool:
 
     Satisfies the Tool protocol. The query() method does keyword-based
     complexity estimation (zero cost). Used by Router.solve() to pick
-    the optimal model tier per task.
+    the optimal model tier per task. Coverage is Beta-distributed and learnable.
     """
 
     def __init__(self, tier: str, model_name: str, categories: tuple[str, ...]):
@@ -82,6 +85,20 @@ class LLMTool:
         self._tier = tier
         self._model_name = model_name
         self._categories = categories
+
+        # Beta(alpha, beta) per category for learnable coverage
+        prior_dict = _LLM_TIER_COVERAGE.get(
+            self._tier,
+            {cat: 0.5 for cat in categories},
+        )
+        self._cov_alpha = np.array(
+            [prior_dict.get(c, 0.5) * _PRIOR_STRENGTH for c in categories],
+            dtype=np.float64,
+        )
+        self._cov_beta = np.array(
+            [(1.0 - prior_dict.get(c, 0.5)) * _PRIOR_STRENGTH for c in categories],
+            dtype=np.float64,
+        )
 
     @property
     def name(self) -> str:
@@ -126,13 +143,12 @@ class LLMTool:
         return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        """Return per-category coverage probabilities for this LLM tier."""
-        coverage_dict = _LLM_TIER_COVERAGE.get(
-            self._tier,
-            {cat: 0.5 for cat in categories},
-        )
-        priors = np.array(
-            [coverage_dict.get(cat, 0.5) for cat in categories],
-            dtype=np.float64,
-        )
-        return np.clip(priors, 0.1, 1.0)
+        """Return per-category coverage probabilities from Beta posteriors."""
+        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+
+    def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
+        """Update Beta coverage posteriors with soft category assignment."""
+        if was_useful:
+            self._cov_alpha += category_posterior
+        else:
+            self._cov_beta += category_posterior

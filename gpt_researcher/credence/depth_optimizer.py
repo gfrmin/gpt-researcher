@@ -2,7 +2,7 @@
 
 Phase 3: Frames search depth as a multiple-choice decision: continue searching
 vs stop and write. After each batch of sub-query results, computes VOI of
-additional searches.
+additional searches. Coverage priors are Beta-distributed and learnable.
 """
 
 from __future__ import annotations
@@ -21,9 +21,16 @@ logger = logging.getLogger(__name__)
 
 _DEPTH_CANDIDATES = ("search_more", "stop_and_write")
 
+_PRIOR_STRENGTH = 10.0
+
 
 class SearchMoreTool:
     """Tool that votes for continuing search when context seems insufficient."""
+
+    def __init__(self, categories: tuple[str, ...] = RESEARCH_CATEGORIES):
+        prior = 0.6
+        self._cov_alpha = np.full(len(categories), prior * _PRIOR_STRENGTH, dtype=np.float64)
+        self._cov_beta = np.full(len(categories), (1.0 - prior) * _PRIOR_STRENGTH, dtype=np.float64)
 
     @property
     def name(self) -> str:
@@ -46,12 +53,31 @@ class SearchMoreTool:
         return idx
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        # Moderate coverage — searching more is moderately useful across categories
-        return np.full(len(categories), 0.6, dtype=np.float64)
+        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+
+    def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
+        if was_useful:
+            self._cov_alpha += category_posterior
+        else:
+            self._cov_beta += category_posterior
 
 
 class StopAndWriteTool:
     """Tool that votes for stopping search when context seems sufficient."""
+
+    def __init__(self, categories: tuple[str, ...] = RESEARCH_CATEGORIES):
+        priors = {
+            "scientific": 0.3, "medical": 0.3, "news": 0.7, "technical": 0.4,
+            "historical": 0.5, "legal": 0.3, "statistical": 0.3, "general": 0.7,
+        }
+        self._cov_alpha = np.array(
+            [priors.get(cat, 0.5) * _PRIOR_STRENGTH for cat in categories],
+            dtype=np.float64,
+        )
+        self._cov_beta = np.array(
+            [(1.0 - priors.get(cat, 0.5)) * _PRIOR_STRENGTH for cat in categories],
+            dtype=np.float64,
+        )
 
     @property
     def name(self) -> str:
@@ -74,15 +100,13 @@ class StopAndWriteTool:
         return idx
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        # High coverage for general topics (likely sufficient), lower for specialized
-        priors = {
-            "scientific": 0.3, "medical": 0.3, "news": 0.7, "technical": 0.4,
-            "historical": 0.5, "legal": 0.3, "statistical": 0.3, "general": 0.7,
-        }
-        return np.array(
-            [priors.get(cat, 0.5) for cat in categories],
-            dtype=np.float64,
-        )
+        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+
+    def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
+        if was_useful:
+            self._cov_alpha += category_posterior
+        else:
+            self._cov_beta += category_posterior
 
 
 class SearchDepthOptimizer:
@@ -98,9 +122,9 @@ class SearchDepthOptimizer:
         latency_weight: float = 0.0,
     ):
         self._categories = categories
-        tools: list[Tool] = [SearchMoreTool(), StopAndWriteTool()]
+        self._tools: list[Tool] = [SearchMoreTool(categories), StopAndWriteTool(categories)]
         self._router = Router(
-            tools=tools,
+            tools=self._tools,
             categories=categories,
             latency_weight=latency_weight,
         )
@@ -155,3 +179,7 @@ class SearchDepthOptimizer:
     @property
     def router(self) -> Router:
         return self._router
+
+    @property
+    def tools(self) -> list[Tool]:
+        return self._tools

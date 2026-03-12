@@ -2,6 +2,7 @@
 
 Each retriever is wrapped as a credence-router Tool so Router.solve() can
 pick the optimal retriever per sub-query based on learned per-category reliability.
+Coverage priors are Beta-distributed and learnable from feedback.
 """
 
 from __future__ import annotations
@@ -95,6 +96,8 @@ _STOP_WORDS = frozenset({
     "we", "you", "your", "he", "she", "his", "her", "my", "our",
 })
 
+_PRIOR_STRENGTH = 10.0
+
 
 def _extract_keywords(text: str) -> frozenset[str]:
     return frozenset(
@@ -107,6 +110,7 @@ class RetrieverTool:
 
     Satisfies the Tool protocol: name, cost, latency, query(), coverage().
     The query() method does keyword-based relevance voting (zero cost).
+    Coverage priors are Beta-distributed and learnable via update_coverage().
     """
 
     def __init__(self, retriever_class, categories: tuple[str, ...]):
@@ -116,6 +120,20 @@ class RetrieverTool:
         # Build description keywords from class name
         desc = self._class_name.replace("Search", " search").replace("Retriever", " retriever")
         self._desc_keywords = _extract_keywords(desc)
+
+        # Beta(alpha, beta) per category for learnable coverage
+        prior_dict = _RETRIEVER_COVERAGE.get(
+            self._class_name,
+            {cat: 0.3 for cat in categories},
+        )
+        self._cov_alpha = np.array(
+            [prior_dict.get(c, 0.3) * _PRIOR_STRENGTH for c in categories],
+            dtype=np.float64,
+        )
+        self._cov_beta = np.array(
+            [(1.0 - prior_dict.get(c, 0.3)) * _PRIOR_STRENGTH for c in categories],
+            dtype=np.float64,
+        )
 
     @property
     def name(self) -> str:
@@ -143,9 +161,9 @@ class RetrieverTool:
 
         question_kw = _extract_keywords(question)
         # Check coverage hints from the question against known category patterns
-        coverage = self._get_coverage_dict()
+        coverage_dict = self._get_static_coverage_dict()
         best_score = 0.0
-        for cat, prior in coverage.items():
+        for cat, prior in coverage_dict.items():
             cat_kw = _extract_keywords(cat)
             if question_kw & cat_kw:
                 best_score = max(best_score, prior)
@@ -155,19 +173,20 @@ class RetrieverTool:
             best_score = max(best_score, 0.5)
 
         # Always return a vote — the prior coverage will handle differentiation
-        # But return None only if coverage is very low for all matching categories
-        return idx if best_score > 0.0 else idx  # Always vote; let VOI decide
+        return idx
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        """Return per-category coverage probabilities."""
-        coverage_dict = self._get_coverage_dict()
-        priors = np.array(
-            [coverage_dict.get(cat, 0.3) for cat in categories],
-            dtype=np.float64,
-        )
-        return np.clip(priors, 0.1, 1.0)
+        """Return per-category coverage probabilities from Beta posteriors."""
+        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
 
-    def _get_coverage_dict(self) -> dict[str, float]:
+    def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
+        """Update Beta coverage posteriors with soft category assignment."""
+        if was_useful:
+            self._cov_alpha += category_posterior
+        else:
+            self._cov_beta += category_posterior
+
+    def _get_static_coverage_dict(self) -> dict[str, float]:
         return _RETRIEVER_COVERAGE.get(
             self._class_name,
             {cat: 0.3 for cat in self._categories},

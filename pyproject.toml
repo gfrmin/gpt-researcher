@@ -214,7 +214,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-credence = ["credence-router>=0.1"]
+credence = ["credence-router>=0.2"]
 requirements-txt = [
     "arxiv_client",
     "azure-storage-blob",

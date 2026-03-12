@@ -51,4 +51,13 @@ DEFAULT_CONFIG: BaseConfig = {
     "IMAGE_GENERATION_MAX_IMAGES": 3,  # Maximum number of images to generate per report
     "IMAGE_GENERATION_ENABLED": False,  # Master switch for inline image generation
     "IMAGE_GENERATION_STYLE": "dark",  # Image style: "dark" (matches app theme), "light", or "auto"
+
+    # Credence-router integration settings
+    "CREDENCE_ENABLED": False,           # Master switch
+    "CREDENCE_STATE_PATH": ".credence_state.json",  # Persist learned state
+    "CREDENCE_RETRIEVER_ROUTING": True,  # Phase 1: multi-retriever routing
+    "CREDENCE_LLM_ROUTING": False,       # Phase 2: smart LLM model selection
+    "CREDENCE_SEARCH_DEPTH_OPT": False,  # Phase 3: search depth optimization
+    "CREDENCE_LATENCY_WEIGHT": 0.0,      # Penalize latency in routing
+    "CREDENCE_VERBOSE": False,           # Log VOI traces
 }

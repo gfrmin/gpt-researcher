@@ -48,3 +48,11 @@ class BaseConfig(TypedDict):
     IMAGE_GENERATION_MAX_IMAGES: int
     IMAGE_GENERATION_ENABLED: bool
     IMAGE_GENERATION_STYLE: str  # Image style: "dark", "light", or "auto"
+    # Credence-router integration settings
+    CREDENCE_ENABLED: bool
+    CREDENCE_STATE_PATH: str
+    CREDENCE_RETRIEVER_ROUTING: bool
+    CREDENCE_LLM_ROUTING: bool
+    CREDENCE_SEARCH_DEPTH_OPT: bool
+    CREDENCE_LATENCY_WEIGHT: float
+    CREDENCE_VERBOSE: bool

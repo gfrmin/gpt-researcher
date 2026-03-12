@@ -48,6 +48,8 @@ async def create_chat_completion(
         llm_kwargs: dict[str, Any] | None = None,
         cost_callback: callable = None,
         reasoning_effort: str | None = ReasoningEfforts.Medium.value,
+        task_hint: str | None = None,
+        credence_manager=None,
         **kwargs
 ) -> str:
     """Create a chat completion using the OpenAI API
@@ -66,6 +68,18 @@ async def create_chat_completion(
     Returns:
         str: The response from the chat completion.
     """
+    # Phase 2: Credence LLM routing — override model/provider if routing is active
+    if credence_manager and task_hint:
+        routed = credence_manager.route_llm(
+            task_hint=task_hint,
+            question_context=str(messages[-1].get("content", ""))[:200] if messages else "",
+        )
+        if routed:
+            llm_provider, model = routed
+            logging.getLogger(__name__).info(
+                f"Credence LLM routing: {task_hint} -> {llm_provider}:{model}"
+            )
+
     # validate input
     if model is None:
         raise ValueError("Model cannot be None")

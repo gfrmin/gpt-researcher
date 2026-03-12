@@ -178,6 +178,22 @@ class GPTResearcher:
         self.encoding = kwargs.get('encoding', 'utf-8')
         self.kwargs.pop('encoding', None)  # Remove encoding from kwargs to avoid passing it to LLM calls
 
+        # Initialize credence-router integration (if enabled)
+        self.credence_manager = None
+        if getattr(self.cfg, "credence_enabled", False):
+            try:
+                from .credence import CredenceManager
+                self.credence_manager = CredenceManager(
+                    cfg=self.cfg,
+                    retriever_classes=self.retrievers,
+                )
+            except ImportError:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "CREDENCE_ENABLED=true but credence-router not installed. "
+                    "Install with: pip install credence-router"
+                )
+
         # Initialize components
         self.research_conductor: ResearchConductor = ResearchConductor(self)
         self.report_generator: ReportGenerator = ReportGenerator(self)

@@ -344,14 +344,53 @@ class ResearchConductor:
                 sub_queries,
             )
 
-        # Using asyncio.gather to process the sub_queries asynchronously
+        # Phase 3: Use credence depth optimizer for iterative batched execution
+        credence = getattr(self.researcher, "credence_manager", None)
+        use_depth_opt = (
+            credence and credence.enabled and credence.depth_optimizer
+            and len(sub_queries) > 2
+        )
+
         try:
-            context = await asyncio.gather(
-                *[
-                    self._process_sub_query(sub_query, scraped_data, query_domains)
-                    for sub_query in sub_queries
-                ]
-            )
+            if use_depth_opt:
+                # Iterative batched execution with VOI-based early stopping
+                batch_size = max(2, len(sub_queries) // 3)
+                context_parts = []
+                queries_completed = 0
+
+                for i in range(0, len(sub_queries), batch_size):
+                    batch = sub_queries[i : i + batch_size]
+                    batch_results = await asyncio.gather(
+                        *[
+                            self._process_sub_query(sq, scraped_data, query_domains)
+                            for sq in batch
+                        ]
+                    )
+                    batch_results = [c for c in batch_results if c]
+                    context_parts.extend(batch_results)
+                    queries_completed += len(batch)
+                    queries_remaining = len(sub_queries) - queries_completed
+
+                    if queries_remaining > 0:
+                        context_so_far = " ".join(context_parts)
+                        if not credence.should_continue_searching(
+                            query, context_so_far, queries_completed, queries_remaining,
+                        ):
+                            self.logger.info(
+                                f"Credence depth optimizer: stopping after {queries_completed}/{len(sub_queries)} sub-queries"
+                            )
+                            break
+
+                context = context_parts
+            else:
+                # Original behavior: all sub-queries in parallel
+                context = await asyncio.gather(
+                    *[
+                        self._process_sub_query(sub_query, scraped_data, query_domains)
+                        for sub_query in sub_queries
+                    ]
+                )
+
             self.logger.info(f"Gathered context from {len(context)} sub-queries")
             # Filter out empty results and join the context
             context = [c for c in context if c]
@@ -753,13 +792,23 @@ class ResearchConductor:
         if query_domains is None:
             query_domains = []
 
-        # Iterate through the currently set retrievers
-        # This allows the method to work when retrievers are temporarily modified
-        for retriever_class in self.researcher.retrievers:
+        # Phase 1: Use credence-router to pick optimal retrievers per query
+        credence = getattr(self.researcher, "credence_manager", None)
+        if credence and credence.enabled and credence.retriever_router:
+            retrievers_to_use = credence.route_retriever(query, self.researcher.retrievers)
+            self.logger.info(
+                f"Credence routed to: {[r.__name__ for r in retrievers_to_use]} "
+                f"(from {len(self.researcher.retrievers)} available)"
+            )
+        else:
+            retrievers_to_use = self.researcher.retrievers
+
+        # Iterate through the selected retrievers
+        for retriever_class in retrievers_to_use:
             # Skip MCP retrievers as they don't provide URLs for scraping
             if "mcpretriever" in retriever_class.__name__.lower():
                 continue
-                
+
             try:
                 # Instantiate the retriever with the sub-query
                 retriever = retriever_class(query, query_domains=query_domains)
@@ -772,8 +821,17 @@ class ResearchConductor:
                 # Collect new URLs from search results
                 search_urls = [url.get("href") for url in search_results if url.get("href")]
                 new_search_urls.extend(search_urls)
+
+                # Phase 1 feedback: report retriever quality
+                if credence and credence.enabled and credence.retriever_router:
+                    from ..credence.feedback import evaluate_retriever_quality
+                    quality = evaluate_retriever_quality(search_results)
+                    credence.report_retriever_outcome(quality)
             except Exception as e:
                 self.logger.error(f"Error searching with {retriever_class.__name__}: {e}")
+                # Report failure to credence
+                if credence and credence.enabled and credence.retriever_router:
+                    credence.report_retriever_outcome(False)
 
         # Get unique URLs
         new_search_urls = await self._get_new_urls(new_search_urls)

@@ -62,16 +62,13 @@ async def choose_agent(
         agent_name = agent_dict["server"]
         agent_role_prompt = agent_dict["agent_role_prompt"]
 
-        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-            from ..credence.feedback import evaluate_agent_selection_quality
+        if credence_manager:
             quality = await credence_manager.judge_quality(
                 "agent_selection",
                 json.dumps({"agent_name": agent_name, "role_prompt": agent_role_prompt}),
                 query,
-            ) if hasattr(credence_manager, 'judge_quality') else evaluate_agent_selection_quality(agent_name, agent_role_prompt, query)
+            )
             credence_manager.report_llm_outcome(quality)
-            if hasattr(credence_manager, 'report_feedback_outcome'):
-                credence_manager.report_feedback_outcome(quality)
 
         return agent_name, agent_role_prompt
 

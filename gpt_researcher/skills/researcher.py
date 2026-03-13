@@ -399,12 +399,9 @@ class ResearchConductor:
                             pre_last = " ".join(context_parts[:-batch_size])
                             credence.report_depth_outcome(len(final_context) > len(pre_last) * 1.1)
                     # Feedback judge: context sufficiency for VOI learning
-                    if hasattr(credence, 'judge_quality'):
-                        judge_quality = await credence.judge_quality(
-                            "context_sufficiency", final_context[:3000], self.researcher.query,
-                        )
-                        if hasattr(credence, 'report_feedback_outcome'):
-                            credence.report_feedback_outcome(judge_quality)
+                    await credence.judge_quality(
+                        "context_sufficiency", final_context[:3000], self.researcher.query,
+                    )
             else:
                 # Original behavior: all sub-queries in parallel
                 context = await asyncio.gather(
@@ -882,13 +879,10 @@ class ResearchConductor:
                     cat_posterior = np.array(cat_answer.answer_posterior)
                     credence.update_coverage(cat_posterior, quality)
                     # Feedback judge: report retriever quality for VOI learning
-                    if hasattr(credence, 'judge_quality'):
-                        bodies = [r.get("body", "")[:200] for r in search_results[:5]]
-                        judge_quality = await credence.judge_quality(
-                            "retriever_results", _json.dumps(bodies), query,
-                        )
-                        if hasattr(credence, 'report_feedback_outcome'):
-                            credence.report_feedback_outcome(judge_quality)
+                    bodies = [r.get("body", "")[:200] for r in search_results[:5]]
+                    await credence.judge_quality(
+                        "retriever_results", _json.dumps(bodies), query,
+                    )
             except Exception as e:
                 self.logger.error(f"Error searching with {retriever_class.__name__}: {e}")
                 # Report failure to credence

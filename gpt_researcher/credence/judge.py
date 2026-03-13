@@ -63,7 +63,8 @@ _SCORE_DISPATCH: dict[str, tuple] = {
         "task_hint": "report_writing",
     }),
     "agent_selection": (score_agent_selection_quality, lambda d: {
-        **json.loads(d.get("content", "{}")),
+        "agent_name": json.loads(d.get("content", "{}")).get("agent_name", ""),
+        "role_prompt": json.loads(d.get("content", "{}")).get("role_prompt", ""),
         "query": d.get("query", ""),
     }),
     "source_curation": (score_curation_quality, lambda d: {
@@ -211,7 +212,11 @@ class HeuristicJudgeTool:
 
 
 class LLMJudgeTool:
-    """Calls fast LLM to judge quality. Higher cost, higher accuracy."""
+    """Calls fast LLM to judge quality. Higher cost, higher accuracy.
+
+    Acts as the oracle — coverage stays at fixed high priors and is not
+    updated by calibration. Only the heuristic tool learns.
+    """
 
     def __init__(
         self,
@@ -284,10 +289,7 @@ class LLMJudgeTool:
         return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
-        if was_useful:
-            self._cov_alpha += category_posterior
-        else:
-            self._cov_beta += category_posterior
+        pass  # Oracle — coverage stays at fixed high priors
 
 
 class FeedbackJudge:
@@ -349,6 +351,7 @@ class FeedbackJudge:
                 question=question,
                 candidates=_FEEDBACK_CANDIDATES,
             )
+            self._calibrate(answer, task_type)
             return answer.choice_text == "good"
         except Exception as e:
             logger.warning(f"FeedbackJudge failed, falling back to heuristic: {e}")
@@ -369,13 +372,34 @@ class FeedbackJudge:
         except Exception:
             return True
 
-    def report_outcome(self, correct: bool) -> None:
-        """Report whether the feedback judgment was correct.
+    def _calibrate(self, answer, task_type: str) -> None:
+        """Use LLM verdict as oracle to calibrate heuristic reliability.
 
-        Only reports if a solve() was previously called (Router requires it).
+        When the LLM judge was queried (VOI said it was worth it), its verdict
+        is the best available ground truth. We use it to:
+        1. Update the Router reliability table (teaches tool accuracy)
+        2. Update heuristic coverage for this task type (teaches per-category competence)
+
+        When LLM is NOT queried, no calibration happens — the system already
+        trusts the heuristic for this category.
         """
-        if self._router._agent._state is not None:
-            self._router.report_outcome(correct)
+        if "llm_judge" not in answer.tools_used:
+            return
+
+        tool_responses = self._router._agent._state.tool_responses
+        llm_vote = tool_responses.get(1)  # LLM is index 1
+        if llm_vote is None:
+            return  # LLM abstained
+
+        # 1. Update Router reliability table
+        self._router.report_outcome(answer.choice == llm_vote)
+
+        # 2. Update heuristic coverage for this task type
+        heuristic_vote = tool_responses.get(0)  # Heuristic is index 0
+        if heuristic_vote is not None and task_type in self._categories:
+            cat_posterior = np.zeros(len(self._categories), dtype=np.float64)
+            cat_posterior[self._categories.index(task_type)] = 1.0
+            self._heuristic_tool.update_coverage(cat_posterior, heuristic_vote == llm_vote)
 
     @property
     def router(self) -> Router:

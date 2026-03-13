@@ -57,14 +57,11 @@ async def write_report_introduction(
             task_hint="introduction_writing",
             **kwargs
         )
-        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-            from ..credence.feedback import evaluate_llm_report_quality
+        if credence_manager:
             quality = await credence_manager.judge_quality(
                 "report_writing", introduction, query,
-            ) if hasattr(credence_manager, 'judge_quality') else evaluate_llm_report_quality(introduction, query, "introduction_writing")
+            )
             credence_manager.report_llm_outcome(quality)
-            if hasattr(credence_manager, 'report_feedback_outcome'):
-                credence_manager.report_feedback_outcome(quality)
         return introduction
     except Exception as e:
         logger.error(f"Error in generating report introduction: {e}")
@@ -120,14 +117,11 @@ async def write_conclusion(
             task_hint="conclusion_writing",
             **kwargs
         )
-        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-            from ..credence.feedback import evaluate_llm_report_quality
+        if credence_manager:
             quality = await credence_manager.judge_quality(
                 "report_writing", conclusion, query,
-            ) if hasattr(credence_manager, 'judge_quality') else evaluate_llm_report_quality(conclusion, query, "conclusion_writing")
+            )
             credence_manager.report_llm_outcome(quality)
-            if hasattr(credence_manager, 'report_feedback_outcome'):
-                credence_manager.report_feedback_outcome(quality)
         return conclusion
     except Exception as e:
         logger.error(f"Error in writing conclusion: {e}")
@@ -340,13 +334,10 @@ Place each image on its own line after the relevant section header or paragraph.
             print(f"Error in generate_report: {e}")
 
     # Report outcome to credence manager for learning
-    if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-        from ..credence.feedback import evaluate_llm_report_quality
+    if credence_manager:
         quality = await credence_manager.judge_quality(
             "report_writing", report, query,
-        ) if hasattr(credence_manager, 'judge_quality') else evaluate_llm_report_quality(report, query, "report_writing")
+        )
         credence_manager.report_llm_outcome(quality)
-        if hasattr(credence_manager, 'report_feedback_outcome'):
-            credence_manager.report_feedback_outcome(quality)
 
     return report

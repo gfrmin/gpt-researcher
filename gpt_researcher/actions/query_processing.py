@@ -117,15 +117,12 @@ async def generate_sub_queries(
     parsed = json_repair.loads(response)
 
     # Report outcome to credence manager for learning
-    if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+    if credence_manager:
         import json as _json
-        from ..credence.feedback import evaluate_subquery_quality
         quality = await credence_manager.judge_quality(
             "subquery_generation", _json.dumps(parsed), query,
-        ) if hasattr(credence_manager, 'judge_quality') else evaluate_subquery_quality(parsed, query)
+        )
         credence_manager.report_llm_outcome(quality)
-        if hasattr(credence_manager, 'report_feedback_outcome'):
-            credence_manager.report_feedback_outcome(quality)
 
     return parsed
 

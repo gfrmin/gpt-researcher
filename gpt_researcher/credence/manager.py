@@ -348,6 +348,9 @@ class CredenceManager:
     ) -> bool:
         """Judge feedback quality using VOI-gated heuristic + LLM judge.
 
+        Calibration is handled internally by FeedbackJudge._calibrate() —
+        call sites do not need to report outcomes.
+
         Falls back to heuristic-only evaluation when feedback judging is disabled.
 
         Args:
@@ -360,46 +363,19 @@ class CredenceManager:
             True if content is judged "good" quality
         """
         if self.feedback_judge:
-            return await self.feedback_judge.judge_quality(task_type, content, query, originals)
-        # Fallback: use heuristic score directly
-        from .feedback import (
-            score_agent_selection_quality,
-            score_context_quality,
-            score_curation_quality,
-            score_llm_report_quality,
-            score_retriever_quality,
-            score_subquery_quality,
-        )
-        import json as _json
+            result = await self.feedback_judge.judge_quality(task_type, content, query, originals)
+            self._save_state()
+            return result
+        # Fallback: use heuristic score via _SCORE_DISPATCH from judge.py
+        from .judge import _SCORE_DISPATCH
+        if task_type not in _SCORE_DISPATCH:
+            return True
+        score_fn, kwargs_fn = _SCORE_DISPATCH[task_type]
         try:
-            fallback_map = {
-                "retriever_results": lambda: score_retriever_quality(
-                    _json.loads(content), query=query,
-                ),
-                "subquery_generation": lambda: score_subquery_quality(
-                    _json.loads(content), query,
-                ),
-                "report_writing": lambda: score_llm_report_quality(
-                    content, query, "report_writing",
-                ),
-                "agent_selection": lambda: score_agent_selection_quality(
-                    **_json.loads(content), query=query,
-                ),
-                "source_curation": lambda: score_curation_quality(
-                    _json.loads(content), _json.loads(originals), query,
-                ),
-                "context_sufficiency": lambda: score_context_quality(content),
-            }
-            fn = fallback_map.get(task_type)
-            return fn() >= 0.5 if fn else True
+            data = {"task_type": task_type, "content": content, "query": query, "originals": originals}
+            return score_fn(**kwargs_fn(data)) >= 0.5
         except Exception:
             return True
-
-    def report_feedback_outcome(self, correct: bool) -> None:
-        """Report whether the feedback judgment was correct."""
-        if self.feedback_judge:
-            self.feedback_judge.report_outcome(correct)
-            self._save_state()
 
     def _save_state(self) -> None:
         """Persist all router states to disk, including coverage Betas."""

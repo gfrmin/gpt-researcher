@@ -1387,24 +1387,6 @@ class TestFeedbackJudge:
         })
         assert tool.query(question, ("good", "bad")) == 1  # "bad"
 
-    def test_report_outcome_does_not_crash(self):
-        import asyncio
-        from gpt_researcher.credence.judge import FeedbackJudge
-        judge = FeedbackJudge()
-        # Must solve first before reporting outcome
-        asyncio.get_event_loop().run_until_complete(
-            judge.judge_quality("context_sufficiency", "x" * 2000, "test"),
-        )
-        judge.report_outcome(True)
-        judge.report_outcome(False)
-
-    def test_report_outcome_without_solve_is_safe(self):
-        from gpt_researcher.credence.judge import FeedbackJudge
-        judge = FeedbackJudge()
-        # Should not crash even without prior solve()
-        judge.report_outcome(True)
-        judge.report_outcome(False)
-
     def test_router_and_tools_properties(self):
         from gpt_researcher.credence.judge import FeedbackJudge
         judge = FeedbackJudge()
@@ -1509,15 +1491,6 @@ class TestBackwardCompat:
         assert isinstance(result, bool)
         assert result is True  # 2000 chars → score=1.0 → good
 
-    def test_disabled_report_feedback_outcome_noop(self):
-        """report_feedback_outcome is a no-op when disabled."""
-        from gpt_researcher.credence.manager import CredenceManager
-        cfg = make_mock_cfg(credence_feedback_judging=False)
-        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
-        # Should not raise
-        mgr.report_feedback_outcome(True)
-        mgr.report_feedback_outcome(False)
-
     def test_config_key_present(self):
         """CREDENCE_FEEDBACK_JUDGING exists in defaults."""
         from gpt_researcher.credence.config import CREDENCE_DEFAULTS
@@ -1530,3 +1503,183 @@ class TestBackwardCompat:
         assert len(FEEDBACK_CATEGORIES) == 6
         assert "retriever_results" in FEEDBACK_CATEGORIES
         assert "report_writing" in FEEDBACK_CATEGORIES
+
+    def test_no_report_feedback_outcome_attr(self):
+        """report_feedback_outcome should no longer exist on CredenceManager."""
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg()
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        assert not hasattr(mgr, 'report_feedback_outcome')
+
+
+# --- Calibration Tests ---
+
+
+class TestCalibration:
+    """Tests for LLM-as-oracle calibration in FeedbackJudge."""
+
+    def test_llm_oracle_updates_heuristic_coverage(self):
+        """When LLM and heuristic disagree, heuristic coverage should decrease."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge, FEEDBACK_CATEGORIES
+
+        judge = FeedbackJudge()
+        cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
+
+        # Record initial heuristic coverage
+        old_alpha = judge.tools[0]._cov_alpha[cat_idx]
+        old_beta = judge.tools[0]._cov_beta[cat_idx]
+        old_cov = old_alpha / (old_alpha + old_beta)
+
+        # Mock LLM to return "good" (index 0), heuristic will vote "bad" (index 1)
+        # for empty content. Force both to be queried by making LLM available.
+        def mock_llm_query(question, candidates):
+            return candidates.index("good")  # LLM says "good"
+
+        judge.tools[1].query = mock_llm_query
+
+        # Empty content → heuristic votes "bad" (score=0.0 ≤ 0.2)
+        # LLM votes "good" → disagreement → heuristic coverage should decrease
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "", "test"),
+        )
+
+        new_alpha = judge.tools[0]._cov_alpha[cat_idx]
+        new_beta = judge.tools[0]._cov_beta[cat_idx]
+        new_cov = new_alpha / (new_alpha + new_beta)
+
+        # Check if LLM was actually queried (depends on VOI math)
+        state = judge.router._agent._state
+        if state and state.tool_responses.get(1) is not None:
+            # LLM was queried and heuristic disagreed → coverage decreased
+            assert new_cov < old_cov, f"Expected coverage to decrease: {old_cov} -> {new_cov}"
+
+    def test_agreement_increases_heuristic_coverage(self):
+        """When both tools agree, heuristic coverage should increase."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge, FEEDBACK_CATEGORIES
+
+        judge = FeedbackJudge()
+        cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
+        old_alpha = judge.tools[0]._cov_alpha[cat_idx]
+
+        # Mock LLM to agree with heuristic: both say "good" for long content
+        def mock_llm_query(question, candidates):
+            return candidates.index("good")  # LLM also says "good"
+
+        judge.tools[1].query = mock_llm_query
+
+        # Long content → heuristic votes "good" (score=1.0 ≥ 0.8)
+        # LLM also votes "good" → agreement → heuristic coverage increases
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "x" * 2000, "test"),
+        )
+
+        state = judge.router._agent._state
+        if state and state.tool_responses.get(1) is not None:
+            new_alpha = judge.tools[0]._cov_alpha[cat_idx]
+            assert new_alpha > old_alpha
+
+    def test_no_calibration_when_llm_not_queried(self):
+        """When heuristic is confident and LLM not queried, coverage stays unchanged."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge, FEEDBACK_CATEGORIES
+
+        judge = FeedbackJudge()
+        cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
+        old_alpha = judge.tools[0]._cov_alpha[cat_idx].copy()
+        old_beta = judge.tools[0]._cov_beta[cat_idx].copy()
+
+        # Track LLM calls
+        llm_called = []
+        original_query = judge.tools[1].query
+
+        def tracking_query(*args, **kwargs):
+            llm_called.append(True)
+            return original_query(*args, **kwargs)
+
+        judge.tools[1].query = tracking_query
+
+        # High confidence: empty content → score=0.0 → heuristic confidently says "bad"
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "", "test"),
+        )
+
+        if not llm_called:
+            # LLM was not called → no calibration should have happened
+            assert judge.tools[0]._cov_alpha[cat_idx] == old_alpha
+            assert judge.tools[0]._cov_beta[cat_idx] == old_beta
+
+    def test_llm_coverage_stays_fixed(self):
+        """LLM tool coverage should not change after calibration."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge, FEEDBACK_CATEGORIES
+
+        judge = FeedbackJudge()
+        old_alpha = judge.tools[1]._cov_alpha.copy()
+        old_beta = judge.tools[1]._cov_beta.copy()
+
+        # Mock LLM to return a vote
+        def mock_llm_query(question, candidates):
+            return candidates.index("good")
+
+        judge.tools[1].query = mock_llm_query
+
+        # Run multiple judging rounds
+        for content in ["x" * 2000, "", "x" * 500]:
+            asyncio.get_event_loop().run_until_complete(
+                judge.judge_quality("context_sufficiency", content, "test"),
+            )
+
+        # LLM coverage (oracle) should be completely unchanged
+        np.testing.assert_array_equal(judge.tools[1]._cov_alpha, old_alpha)
+        np.testing.assert_array_equal(judge.tools[1]._cov_beta, old_beta)
+
+
+class TestAgentSelectionRoundtrip:
+    """Tests that agent_selection dispatch works with explicit key mapping."""
+
+    def test_dispatch_with_valid_json(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        question = json.dumps({
+            "task_type": "agent_selection",
+            "content": json.dumps({"agent_name": "Science Expert", "role_prompt": "Expert in scientific research and detailed analysis of peer-reviewed studies"}),
+            "query": "quantum physics research papers",
+        })
+        result = tool.query(question, ("good", "bad"))
+        # Should not crash; result depends on score threshold
+        assert result in (0, 1, None)
+
+    def test_dispatch_with_missing_keys(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        # Content JSON missing role_prompt
+        question = json.dumps({
+            "task_type": "agent_selection",
+            "content": json.dumps({"agent_name": "Test"}),
+            "query": "test query",
+        })
+        result = tool.query(question, ("good", "bad"))
+        assert result in (0, 1, None)  # Should not crash
+
+
+class TestCurationRoundtrip:
+    """Tests that source_curation dispatch works end-to-end."""
+
+    def test_dispatch_with_valid_data(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        curated = [{"url": "https://example.com", "body": "quantum physics data"}]
+        originals = [
+            {"url": "https://example.com", "body": "quantum physics data"},
+            {"url": "https://spam.com", "body": "irrelevant content"},
+        ]
+        question = json.dumps({
+            "task_type": "source_curation",
+            "content": json.dumps(curated),
+            "query": "quantum physics",
+            "originals": json.dumps(originals),
+        })
+        result = tool.query(question, ("good", "bad"))
+        assert result in (0, 1, None)

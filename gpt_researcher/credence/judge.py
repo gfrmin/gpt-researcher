@@ -386,8 +386,8 @@ class FeedbackJudge:
         if "llm_judge" not in answer.tools_used:
             return
 
-        tool_responses = self._router._agent._state.tool_responses
-        llm_vote = tool_responses.get(1)  # LLM is index 1
+        responses = dict(answer.tool_responses)
+        llm_vote = responses.get(1)  # LLM is index 1
         if llm_vote is None:
             return  # LLM abstained
 
@@ -395,7 +395,7 @@ class FeedbackJudge:
         self._router.report_outcome(answer.choice == llm_vote)
 
         # 2. Update heuristic coverage for this task type
-        heuristic_vote = tool_responses.get(0)  # Heuristic is index 0
+        heuristic_vote = responses.get(0)  # Heuristic is index 0
         if heuristic_vote is not None and task_type in self._categories:
             cat_posterior = np.zeros(len(self._categories), dtype=np.float64)
             cat_posterior[self._categories.index(task_type)] = 1.0

@@ -1062,9 +1062,9 @@ class TestUtilityCalibration:
         cfg = make_mock_cfg(credence_effort=0.5)
         mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
         # All routers should share the same scoring rule parameters
-        ret_scoring = mgr.retriever_router._agent.scoring
-        llm_scoring = mgr.llm_router._agent.scoring
-        depth_scoring = mgr.depth_optimizer.router._agent.scoring
+        ret_scoring = mgr.retriever_router.scoring
+        llm_scoring = mgr.llm_router.scoring
+        depth_scoring = mgr.depth_optimizer.router.scoring
         assert ret_scoring.reward_correct == llm_scoring.reward_correct
         assert ret_scoring.penalty_wrong == llm_scoring.penalty_wrong
         assert ret_scoring.reward_correct == depth_scoring.reward_correct
@@ -1083,7 +1083,7 @@ class TestUtilityCalibration:
         from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
         p = derive_routing_params(0.5)
         opt = SearchDepthOptimizer(scoring=p["scoring"], cost_scale=p["cost_scale"])
-        scoring = opt.router._agent.scoring
+        scoring = opt.router.scoring
         assert abs(scoring.reward_correct - 1.0) < 1e-6
         assert abs(scoring.penalty_wrong - (-0.5)) < 1e-6
 
@@ -1533,7 +1533,9 @@ class TestCalibration:
 
         # Mock LLM to return "good" (index 0), heuristic will vote "bad" (index 1)
         # for empty content. Force both to be queried by making LLM available.
+        llm_called = [False]
         def mock_llm_query(question, candidates):
+            llm_called[0] = True
             return candidates.index("good")  # LLM says "good"
 
         judge.tools[1].query = mock_llm_query
@@ -1549,8 +1551,7 @@ class TestCalibration:
         new_cov = new_alpha / (new_alpha + new_beta)
 
         # Check if LLM was actually queried (depends on VOI math)
-        state = judge.router._agent._state
-        if state and state.tool_responses.get(1) is not None:
+        if llm_called[0]:
             # LLM was queried and heuristic disagreed → coverage decreased
             assert new_cov < old_cov, f"Expected coverage to decrease: {old_cov} -> {new_cov}"
 
@@ -1564,7 +1565,9 @@ class TestCalibration:
         old_alpha = judge.tools[0]._cov_alpha[cat_idx]
 
         # Mock LLM to agree with heuristic: both say "good" for long content
+        llm_called = [False]
         def mock_llm_query(question, candidates):
+            llm_called[0] = True
             return candidates.index("good")  # LLM also says "good"
 
         judge.tools[1].query = mock_llm_query
@@ -1575,8 +1578,7 @@ class TestCalibration:
             judge.judge_quality("context_sufficiency", "x" * 2000, "test"),
         )
 
-        state = judge.router._agent._state
-        if state and state.tool_responses.get(1) is not None:
+        if llm_called[0]:
             new_alpha = judge.tools[0]._cov_alpha[cat_idx]
             assert new_alpha > old_alpha
 

@@ -1,0 +1,160 @@
+[
+    {
+        "query": "quantum computing error correction methods and fault-tolerant architectures",
+        "category": "scientific",
+        "steps": [
+            {"context_chars": 180, "quality": 0.25},
+            {"context_chars": 620, "quality": 0.55},
+            {"context_chars": 1400, "quality": 0.82},
+            {"context_chars": 2200, "quality": 0.89},
+            {"context_chars": 2800, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "CRISPR gene therapy clinical trial outcomes for sickle cell disease treatment",
+        "category": "medical",
+        "steps": [
+            {"context_chars": 250, "quality": 0.22},
+            {"context_chars": 900, "quality": 0.50},
+            {"context_chars": 1800, "quality": 0.80},
+            {"context_chars": 3000, "quality": 0.87},
+            {"context_chars": 3800, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "latest developments in EU artificial intelligence regulation 2025",
+        "category": "news",
+        "steps": [
+            {"context_chars": 300, "quality": 0.55},
+            {"context_chars": 800, "quality": 0.82},
+            {"context_chars": 1200, "quality": 0.88},
+            {"context_chars": 1500, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "Kubernetes pod autoscaling strategies and HPA configuration best practices",
+        "category": "technical",
+        "steps": [
+            {"context_chars": 350, "quality": 0.40},
+            {"context_chars": 1100, "quality": 0.75},
+            {"context_chars": 1900, "quality": 0.87},
+            {"context_chars": 2400, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "causes and consequences of the 1929 stock market crash on global economies",
+        "category": "historical",
+        "steps": [
+            {"context_chars": 400, "quality": 0.48},
+            {"context_chars": 1000, "quality": 0.76},
+            {"context_chars": 1600, "quality": 0.86},
+            {"context_chars": 2100, "quality": 0.89}
+        ]
+    },
+    {
+        "query": "GDPR data breach notification requirements and compliance penalties for corporations",
+        "category": "legal",
+        "steps": [
+            {"context_chars": 200, "quality": 0.22},
+            {"context_chars": 700, "quality": 0.50},
+            {"context_chars": 1500, "quality": 0.79},
+            {"context_chars": 2400, "quality": 0.87},
+            {"context_chars": 3200, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "global renewable energy adoption statistics and growth rate by country 2024",
+        "category": "statistical",
+        "steps": [
+            {"context_chars": 280, "quality": 0.32},
+            {"context_chars": 850, "quality": 0.62},
+            {"context_chars": 1700, "quality": 0.84},
+            {"context_chars": 2500, "quality": 0.89},
+            {"context_chars": 3000, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "what are the best strategies for improving sleep quality",
+        "category": "general",
+        "steps": [
+            {"context_chars": 400, "quality": 0.62},
+            {"context_chars": 900, "quality": 0.84},
+            {"context_chars": 1300, "quality": 0.89},
+            {"context_chars": 1600, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "dark matter detection experiments and methodology in particle physics research",
+        "category": "scientific",
+        "steps": [
+            {"context_chars": 150, "quality": 0.18},
+            {"context_chars": 500, "quality": 0.42},
+            {"context_chars": 1200, "quality": 0.72},
+            {"context_chars": 2000, "quality": 0.85},
+            {"context_chars": 2800, "quality": 0.90},
+            {"context_chars": 3300, "quality": 0.92}
+        ]
+    },
+    {
+        "query": "how to choose a good laptop for programming",
+        "category": "general",
+        "steps": [
+            {"context_chars": 500, "quality": 0.68},
+            {"context_chars": 1000, "quality": 0.86},
+            {"context_chars": 1400, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "mRNA vaccine mechanism of action and immune response pathway",
+        "category": "medical",
+        "steps": [
+            {"context_chars": 300, "quality": 0.30},
+            {"context_chars": 900, "quality": 0.58},
+            {"context_chars": 1800, "quality": 0.82},
+            {"context_chars": 2600, "quality": 0.88},
+            {"context_chars": 3200, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "recent Supreme Court rulings on constitutional rights and precedent analysis",
+        "category": "legal",
+        "steps": [
+            {"context_chars": 220, "quality": 0.28},
+            {"context_chars": 750, "quality": 0.55},
+            {"context_chars": 1400, "quality": 0.78},
+            {"context_chars": 2200, "quality": 0.87},
+            {"context_chars": 2900, "quality": 0.91}
+        ]
+    },
+    {
+        "query": "Python asyncio concurrency patterns and event loop internals",
+        "category": "technical",
+        "steps": [
+            {"context_chars": 300, "quality": 0.42},
+            {"context_chars": 1000, "quality": 0.74},
+            {"context_chars": 1800, "quality": 0.87},
+            {"context_chars": 2300, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "current inflation rate trends and economic indicators across G7 nations",
+        "category": "news",
+        "steps": [
+            {"context_chars": 350, "quality": 0.52},
+            {"context_chars": 900, "quality": 0.78},
+            {"context_chars": 1400, "quality": 0.87},
+            {"context_chars": 1800, "quality": 0.90}
+        ]
+    },
+    {
+        "query": "Roman Empire administrative structure and provincial governance in the 2nd century",
+        "category": "historical",
+        "steps": [
+            {"context_chars": 200, "quality": 0.25},
+            {"context_chars": 700, "quality": 0.54},
+            {"context_chars": 1500, "quality": 0.80},
+            {"context_chars": 2300, "quality": 0.87},
+            {"context_chars": 2900, "quality": 0.91}
+        ]
+    }
+]

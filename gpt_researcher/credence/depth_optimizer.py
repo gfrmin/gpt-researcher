@@ -3,11 +3,17 @@
 Phase 3: Frames search depth as a multiple-choice decision: continue searching
 vs stop and write. After each batch of sub-query results, computes VOI of
 additional searches. Coverage priors are Beta-distributed and learnable.
+
+Tools are context-sensitive: they parse context length and completion ratio
+from the structured question text and vote conditionally. This gives the
+VOI framework genuine information gain to work with -- a tool that always
+votes the same way provides zero bits and will never be queried.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,9 +29,33 @@ _DEPTH_CANDIDATES = ("search_more", "stop_and_write")
 
 _PRIOR_STRENGTH = 10.0
 
+# Regex to extract context signals from the structured depth question
+_CONTEXT_RE = re.compile(r"Context gathered: (\d+) chars from (\d+) sub-queries")
+_REMAINING_RE = re.compile(r"Remaining sub-queries: (\d+)")
+
+# Thresholds for context-sensitive voting
+_MIN_CONTEXT_CHARS = 800   # Below this, search_more is confident
+_GOOD_CONTEXT_CHARS = 1500  # Above this, stop_and_write is confident
+_MIN_COMPLETED = 2          # Need at least this many before stopping is considered
+
+
+def _parse_context_signals(question: str) -> tuple[int, int, int]:
+    """Extract (context_chars, completed, remaining) from structured question."""
+    ctx_match = _CONTEXT_RE.search(question)
+    rem_match = _REMAINING_RE.search(question)
+    context_chars = int(ctx_match.group(1)) if ctx_match else 0
+    completed = int(ctx_match.group(2)) if ctx_match else 0
+    remaining = int(rem_match.group(1)) if rem_match else 1
+    return context_chars, completed, remaining
+
 
 class SearchMoreTool:
-    """Tool that votes for continuing search when context seems insufficient."""
+    """Tool that votes for continuing search when context seems insufficient.
+
+    Context-sensitive: votes search_more when context is short, abstains when
+    context is plentiful. This conditional behavior gives the VOI framework
+    non-trivial information gain when querying this tool.
+    """
 
     def __init__(
         self,
@@ -56,8 +86,15 @@ class SearchMoreTool:
             idx = candidates.index("search_more")
         except ValueError:
             return None
-        # Always vote for more search — the posterior will decide
-        return idx
+
+        context_chars, completed, remaining = _parse_context_signals(question)
+
+        # Vote for more search when context is clearly insufficient
+        if context_chars < _MIN_CONTEXT_CHARS or completed < _MIN_COMPLETED:
+            return idx
+
+        # Abstain when context looks sufficient -- let the stop tool decide
+        return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
         return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
@@ -70,7 +107,11 @@ class SearchMoreTool:
 
 
 class StopAndWriteTool:
-    """Tool that votes for stopping search when context seems sufficient."""
+    """Tool that votes for stopping search when context seems sufficient.
+
+    Context-sensitive: votes stop_and_write when enough context has been
+    gathered and enough sub-queries completed. Abstains when context is sparse.
+    """
 
     def __init__(self, categories: tuple[str, ...] = RESEARCH_CATEGORIES):
         priors = {
@@ -103,8 +144,15 @@ class StopAndWriteTool:
             idx = candidates.index("stop_and_write")
         except ValueError:
             return None
-        # Vote to stop — the posterior will decide
-        return idx
+
+        context_chars, completed, remaining = _parse_context_signals(question)
+
+        # Vote to stop when context is substantial and we've completed enough
+        if context_chars >= _GOOD_CONTEXT_CHARS and completed >= _MIN_COMPLETED:
+            return idx
+
+        # Abstain when context is insufficient -- let the search tool decide
+        return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
         return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
@@ -119,8 +167,17 @@ class StopAndWriteTool:
 class SearchDepthOptimizer:
     """Decides whether to continue searching or stop and write.
 
-    Uses a Router with two tools (search_more, stop_and_write) to make
-    VOI-based decisions about search depth.
+    Uses context-sensitive tools (SearchMoreTool, StopAndWriteTool) that vote
+    based on context length and completion ratio. The Router provides category
+    inference and feedback learning; the binary decision uses direct tool
+    polling because VOI degenerates for n=2 candidates with uninformative
+    reliability priors (Beta(1,1) yields r=0.5, making all posteriors trivial).
+
+    Decision logic:
+    - Both tools are queried with structured context signals
+    - If only one tool votes, that vote wins
+    - If both vote (or neither), category-weighted coverage priors break the tie
+    - Cost-awareness: search_more only wins ties when cost_scale is low (high effort)
     """
 
     def __init__(
@@ -131,10 +188,10 @@ class SearchDepthOptimizer:
         cost_scale: float = 1.0,
     ):
         self._categories = categories
-        self._tools: list[Tool] = [
-            SearchMoreTool(categories, cost_scale=cost_scale),
-            StopAndWriteTool(categories),
-        ]
+        self._cost_scale = cost_scale
+        self._search_tool = SearchMoreTool(categories, cost_scale=cost_scale)
+        self._stop_tool = StopAndWriteTool(categories)
+        self._tools: list[Tool] = [self._search_tool, self._stop_tool]
         router_kwargs: dict = {
             "tools": self._tools,
             "categories": categories,
@@ -165,7 +222,7 @@ class SearchDepthOptimizer:
         if queries_remaining == 0:
             return False
 
-        # Build a question that captures the current state
+        # Build a structured question with context signals the tools can parse
         context_len = len(context_so_far) if context_so_far else 0
         depth_question = (
             f"Research query: {query}. "
@@ -174,15 +231,28 @@ class SearchDepthOptimizer:
             f"Should we search more or stop and write?"
         )
 
-        answer = self._router.solve(
-            question=depth_question,
-            candidates=_DEPTH_CANDIDATES,
-        )
+        # Poll tools directly — VOI degenerates for binary decisions with
+        # cold-start reliability (Beta(1,1) => r=0.5 => zero info gain).
+        search_vote = self._search_tool.query(depth_question, _DEPTH_CANDIDATES)
+        stop_vote = self._stop_tool.query(depth_question, _DEPTH_CANDIDATES)
 
-        should_continue = answer.choice_text == "search_more"
+        if search_vote is not None and stop_vote is None:
+            should_continue = True
+        elif stop_vote is not None and search_vote is None:
+            should_continue = False
+        else:
+            # Ambiguous gap (800-1500 chars): use learned stop-coverage and
+            # cost awareness to break the tie. Coverage updates via learning.
+            avg_stop_coverage = float(np.mean(self._stop_tool.coverage(self._categories)))
+            cost_bias = min(self._cost_scale / 50.0, 1.0)
+            should_continue = avg_stop_coverage + cost_bias < 0.7
+
+        # Record through Router for feedback learning
+        self._router.solve(question=depth_question, candidates=_DEPTH_CANDIDATES)
+
         logger.info(
             f"Depth optimizer: {'continue' if should_continue else 'stop'} "
-            f"(confidence={answer.confidence:.3f}, "
+            f"(cost_scale={self._cost_scale:.1f}, "
             f"completed={queries_completed}, remaining={queries_remaining})"
         )
         return should_continue

@@ -13,7 +13,6 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from credence.inference.voi import ToolConfig
 from credence_router.router import Router
 
 from .categories import (
@@ -24,7 +23,7 @@ from .categories import (
 )
 from .config import derive_routing_params, get_credence_config
 from .depth_optimizer import SearchDepthOptimizer
-from .judge import FEEDBACK_CATEGORIES, FeedbackJudge
+from .judge import FeedbackJudge
 from .llm_tool import LLMTool
 from .retriever_tool import RetrieverTool
 
@@ -259,13 +258,8 @@ class CredenceManager:
         if self._last_retriever_idx is not None and self._retriever_tools:
             tool = self._retriever_tools[self._last_retriever_idx]
             tool.update_coverage(category_posterior, was_useful)
-            # Refresh the Router's cached ToolConfig
             if self.retriever_router:
-                old = self.retriever_router._tool_configs[self._last_retriever_idx]
-                self.retriever_router._tool_configs[self._last_retriever_idx] = ToolConfig(
-                    cost=old.cost,
-                    coverage_by_category=tool.coverage(self._categories),
-                )
+                self.retriever_router.refresh_tool_coverage(self._last_retriever_idx)
             self._save_state()
 
     def report_category_outcome(self, correct: bool) -> None:
@@ -377,73 +371,73 @@ class CredenceManager:
         except Exception:
             return True
 
+    @staticmethod
+    def _coverage_betas(tools) -> tuple[dict, dict]:
+        """Extract coverage alpha/beta dicts from a list of tools."""
+        return (
+            {t.name: t._cov_alpha.tolist() for t in tools},
+            {t.name: t._cov_beta.tolist() for t in tools},
+        )
+
     def _save_state(self) -> None:
         """Persist all router states to disk, including coverage Betas."""
         state = {}
 
-        # Category router state
-        state["category_router"] = {
-            "reliability_table": self.category_router._agent.reliability_table.tolist(),
-        }
+        state["category_router"] = self.category_router.save_state_dict()
 
         if self.retriever_router:
-            coverage_alpha = {
-                t.name: t._cov_alpha.tolist() for t in self._retriever_tools
-            }
-            coverage_beta = {
-                t.name: t._cov_beta.tolist() for t in self._retriever_tools
-            }
+            cov_a, cov_b = self._coverage_betas(self._retriever_tools)
             state["retriever"] = {
-                "reliability_table": self.retriever_router._agent.reliability_table.tolist(),
-                "tool_names": [t.name for t in self.retriever_router._tools],
-                "categories": list(self._categories),
-                "coverage_alpha": coverage_alpha,
-                "coverage_beta": coverage_beta,
+                **self.retriever_router.save_state_dict(),
+                "coverage_alpha": cov_a,
+                "coverage_beta": cov_b,
             }
 
         if self.llm_router:
-            coverage_alpha = {
-                t.name: t._cov_alpha.tolist() for t in self._llm_tools
-            }
-            coverage_beta = {
-                t.name: t._cov_beta.tolist() for t in self._llm_tools
-            }
+            cov_a, cov_b = self._coverage_betas(self._llm_tools)
             state["llm"] = {
-                "reliability_table": self.llm_router._agent.reliability_table.tolist(),
-                "tool_names": [t.name for t in self.llm_router._tools],
-                "categories": list(self._categories),
-                "coverage_alpha": coverage_alpha,
-                "coverage_beta": coverage_beta,
+                **self.llm_router.save_state_dict(),
+                "coverage_alpha": cov_a,
+                "coverage_beta": cov_b,
             }
 
         if self.depth_optimizer:
-            depth_tools = self.depth_optimizer.tools
-            coverage_alpha = {t.name: t._cov_alpha.tolist() for t in depth_tools}
-            coverage_beta = {t.name: t._cov_beta.tolist() for t in depth_tools}
+            cov_a, cov_b = self._coverage_betas(self.depth_optimizer.tools)
             state["depth"] = {
-                "reliability_table": self.depth_optimizer.router._agent.reliability_table.tolist(),
-                "tool_names": [t.name for t in self.depth_optimizer.router._tools],
-                "categories": list(self._categories),
-                "coverage_alpha": coverage_alpha,
-                "coverage_beta": coverage_beta,
+                **self.depth_optimizer.router.save_state_dict(),
+                "coverage_alpha": cov_a,
+                "coverage_beta": cov_b,
             }
 
         if self.feedback_judge:
-            judge_tools = self.feedback_judge.tools
-            coverage_alpha = {t.name: t._cov_alpha.tolist() for t in judge_tools}
-            coverage_beta = {t.name: t._cov_beta.tolist() for t in judge_tools}
+            cov_a, cov_b = self._coverage_betas(self.feedback_judge.tools)
             state["feedback_judge"] = {
-                "reliability_table": self.feedback_judge.router._agent.reliability_table.tolist(),
-                "tool_names": [t.name for t in self.feedback_judge.router._tools],
-                "categories": list(FEEDBACK_CATEGORIES),
-                "coverage_alpha": coverage_alpha,
-                "coverage_beta": coverage_beta,
+                **self.feedback_judge.router.save_state_dict(),
+                "coverage_alpha": cov_a,
+                "coverage_beta": cov_b,
             }
 
         if state:
             self._state_path.write_text(json.dumps(state, indent=2))
             if self._verbose:
                 logger.info(f"Saved credence state to {self._state_path}")
+
+    @staticmethod
+    def _restore_coverage_betas(tools, state_section: dict) -> None:
+        """Restore coverage alpha/beta arrays on tools from a state dict."""
+        cov_alpha = state_section.get("coverage_alpha", {})
+        cov_beta = state_section.get("coverage_beta", {})
+        for tool in tools:
+            if tool.name in cov_alpha:
+                tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+            if tool.name in cov_beta:
+                tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+
+    @staticmethod
+    def _refresh_all_tool_coverages(router: Router, tools) -> None:
+        """Refresh Router's cached ToolConfigs from tools' current coverage."""
+        for idx in range(len(tools)):
+            router.refresh_tool_coverage(idx)
 
     def _load_state(self) -> None:
         """Restore router states from disk, including coverage Betas."""
@@ -459,9 +453,7 @@ class CredenceManager:
         # Category router
         if "category_router" in state:
             try:
-                self.category_router._agent.reliability_table = np.array(
-                    state["category_router"]["reliability_table"], dtype=np.float64,
-                )
+                self.category_router.load_state_dict(state["category_router"])
                 if self._verbose:
                     logger.info("Restored category router state")
             except (ValueError, KeyError) as e:
@@ -470,19 +462,9 @@ class CredenceManager:
         # Retriever router
         if "retriever" in state and self.retriever_router:
             try:
-                self.retriever_router._agent.reliability_table = np.array(
-                    state["retriever"]["reliability_table"], dtype=np.float64,
-                )
-                # Restore coverage Betas
-                cov_alpha = state["retriever"].get("coverage_alpha", {})
-                cov_beta = state["retriever"].get("coverage_beta", {})
-                for tool in self._retriever_tools:
-                    if tool.name in cov_alpha:
-                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
-                    if tool.name in cov_beta:
-                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
-                # Refresh ToolConfigs with restored coverage
-                self._refresh_tool_configs(self.retriever_router, self._retriever_tools)
+                self.retriever_router.load_state_dict(state["retriever"])
+                self._restore_coverage_betas(self._retriever_tools, state["retriever"])
+                self._refresh_all_tool_coverages(self.retriever_router, self._retriever_tools)
                 if self._verbose:
                     logger.info("Restored retriever router state")
             except (ValueError, KeyError) as e:
@@ -491,17 +473,9 @@ class CredenceManager:
         # LLM router
         if "llm" in state and self.llm_router:
             try:
-                self.llm_router._agent.reliability_table = np.array(
-                    state["llm"]["reliability_table"], dtype=np.float64,
-                )
-                cov_alpha = state["llm"].get("coverage_alpha", {})
-                cov_beta = state["llm"].get("coverage_beta", {})
-                for tool in self._llm_tools:
-                    if tool.name in cov_alpha:
-                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
-                    if tool.name in cov_beta:
-                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
-                self._refresh_tool_configs(self.llm_router, self._llm_tools)
+                self.llm_router.load_state_dict(state["llm"])
+                self._restore_coverage_betas(self._llm_tools, state["llm"])
+                self._refresh_all_tool_coverages(self.llm_router, self._llm_tools)
                 if self._verbose:
                     logger.info("Restored LLM router state")
             except (ValueError, KeyError) as e:
@@ -510,17 +484,9 @@ class CredenceManager:
         # Depth optimizer
         if "depth" in state and self.depth_optimizer:
             try:
-                self.depth_optimizer.router._agent.reliability_table = np.array(
-                    state["depth"]["reliability_table"], dtype=np.float64,
-                )
-                cov_alpha = state["depth"].get("coverage_alpha", {})
-                cov_beta = state["depth"].get("coverage_beta", {})
-                for tool in self.depth_optimizer.tools:
-                    if tool.name in cov_alpha:
-                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
-                    if tool.name in cov_beta:
-                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
-                self._refresh_tool_configs(self.depth_optimizer.router, self.depth_optimizer.tools)
+                self.depth_optimizer.router.load_state_dict(state["depth"])
+                self._restore_coverage_betas(self.depth_optimizer.tools, state["depth"])
+                self._refresh_all_tool_coverages(self.depth_optimizer.router, self.depth_optimizer.tools)
                 if self._verbose:
                     logger.info("Restored depth optimizer state")
             except (ValueError, KeyError) as e:
@@ -529,27 +495,10 @@ class CredenceManager:
         # Feedback judge
         if "feedback_judge" in state and self.feedback_judge:
             try:
-                self.feedback_judge.router._agent.reliability_table = np.array(
-                    state["feedback_judge"]["reliability_table"], dtype=np.float64,
-                )
-                cov_alpha = state["feedback_judge"].get("coverage_alpha", {})
-                cov_beta = state["feedback_judge"].get("coverage_beta", {})
-                for tool in self.feedback_judge.tools:
-                    if tool.name in cov_alpha:
-                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
-                    if tool.name in cov_beta:
-                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
-                self._refresh_tool_configs(self.feedback_judge.router, self.feedback_judge.tools)
+                self.feedback_judge.router.load_state_dict(state["feedback_judge"])
+                self._restore_coverage_betas(self.feedback_judge.tools, state["feedback_judge"])
+                self._refresh_all_tool_coverages(self.feedback_judge.router, self.feedback_judge.tools)
                 if self._verbose:
                     logger.info("Restored feedback judge state")
             except (ValueError, KeyError) as e:
                 logger.warning(f"Could not restore feedback judge state: {e}")
-
-    def _refresh_tool_configs(self, router: Router, tools) -> None:
-        """Refresh Router's cached ToolConfigs from tools' current coverage."""
-        for idx, tool in enumerate(tools):
-            old = router._tool_configs[idx]
-            router._tool_configs[idx] = ToolConfig(
-                cost=old.cost,
-                coverage_by_category=tool.coverage(self._categories),
-            )

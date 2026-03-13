@@ -12,6 +12,8 @@ import re
 import numpy as np
 from numpy.typing import NDArray
 
+from credence_router.tools.coverage_prior import CoveragePrior
+
 # Retriever-to-category coverage priors.
 # Values represent P(retriever returns useful results | category).
 _RETRIEVER_COVERAGE: dict[str, dict[str, float]] = {
@@ -113,9 +115,6 @@ _STOP_WORDS = frozenset({
     "we", "you", "your", "he", "she", "his", "her", "my", "our",
 })
 
-_PRIOR_STRENGTH = 10.0
-
-
 def _extract_keywords(text: str) -> frozenset[str]:
     return frozenset(
         t for t in re.findall(r"[a-z]{3,}", text.lower()) if t not in _STOP_WORDS
@@ -144,14 +143,7 @@ class RetrieverTool:
             self._class_name,
             {cat: 0.3 for cat in categories},
         )
-        self._cov_alpha = np.array(
-            [prior_dict.get(c, 0.3) * _PRIOR_STRENGTH for c in categories],
-            dtype=np.float64,
-        )
-        self._cov_beta = np.array(
-            [(1.0 - prior_dict.get(c, 0.3)) * _PRIOR_STRENGTH for c in categories],
-            dtype=np.float64,
-        )
+        self.coverage_prior = CoveragePrior.from_priors(categories, prior_dict, strength=10.0)
 
     @property
     def name(self) -> str:
@@ -194,14 +186,11 @@ class RetrieverTool:
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
         """Return per-category coverage probabilities from Beta posteriors."""
-        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+        return self.coverage_prior.coverage()
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
         """Update Beta coverage posteriors with soft category assignment."""
-        if was_useful:
-            self._cov_alpha += category_posterior
-        else:
-            self._cov_beta += category_posterior
+        self.coverage_prior.update(category_posterior, was_useful)
 
     def _get_static_coverage_dict(self) -> dict[str, float]:
         return _RETRIEVER_COVERAGE.get(

@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from credence_router.router import Router
+from credence_router.tools.coverage_prior import CoveragePrior
 
 from .feedback import (
     score_agent_selection_quality,
@@ -43,8 +44,6 @@ FEEDBACK_CATEGORIES = (
 )
 
 _FEEDBACK_CANDIDATES = ("good", "bad")
-
-_PRIOR_STRENGTH = 10.0
 
 # Maps task_type to the appropriate score function and how to decode the
 # question JSON into kwargs for that function.
@@ -147,14 +146,7 @@ class HeuristicJudgeTool:
     """Wraps existing score_* heuristics. Free, instant, abstains when uncertain."""
 
     def __init__(self, categories: tuple[str, ...] = FEEDBACK_CATEGORIES):
-        self._cov_alpha = np.array(
-            [_HEURISTIC_PRIORS.get(cat, 0.5) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
-        self._cov_beta = np.array(
-            [(1.0 - _HEURISTIC_PRIORS.get(cat, 0.5)) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
+        self.coverage_prior = CoveragePrior.from_priors(categories, _HEURISTIC_PRIORS, strength=10.0)
 
     @property
     def name(self) -> str:
@@ -202,13 +194,10 @@ class HeuristicJudgeTool:
             return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+        return self.coverage_prior.coverage()
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
-        if was_useful:
-            self._cov_alpha += category_posterior
-        else:
-            self._cov_beta += category_posterior
+        self.coverage_prior.update(category_posterior, was_useful)
 
 
 class LLMJudgeTool:
@@ -226,14 +215,7 @@ class LLMJudgeTool:
     ):
         self._cfg = cfg
         self._cost_scale = cost_scale
-        self._cov_alpha = np.array(
-            [_LLM_PRIORS.get(cat, 0.85) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
-        self._cov_beta = np.array(
-            [(1.0 - _LLM_PRIORS.get(cat, 0.85)) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
+        self.coverage_prior = CoveragePrior.from_priors(categories, _LLM_PRIORS, strength=10.0)
 
     @property
     def name(self) -> str:
@@ -286,7 +268,7 @@ class LLMJudgeTool:
         return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+        return self.coverage_prior.coverage()
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
         pass  # Oracle — coverage stays at fixed high priors

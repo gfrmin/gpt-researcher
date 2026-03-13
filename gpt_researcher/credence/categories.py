@@ -1,8 +1,8 @@
 """Research-specific categories for credence-router integration.
 
 Extends credence-agents' base categories with research-domain categories
-used for retriever and LLM routing. Provides CategoryKeywordTool and
-LLMCategoryClassifierTool for the CategoryRouter.
+used for retriever and LLM routing. Provides LLMCategoryClassifierTool
+for the CategoryRouter.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from collections.abc import Callable
 
 import numpy as np
 from numpy.typing import NDArray
+
+from credence_router.categories import make_keyword_category_infer_fn
 
 logger = logging.getLogger(__name__)
 
@@ -78,61 +80,10 @@ _PATTERNS: dict[str, re.Pattern] = {
 def make_research_category_infer_fn(
     categories: tuple[str, ...] = RESEARCH_CATEGORIES,
 ) -> Callable[[str], NDArray]:
-    """Return a keyword-based category prior function for research domains.
-
-    The returned function maps question text to a probability distribution
-    over research categories using regex patterns.
-    """
-    n = len(categories)
-    cat_index = {name: i for i, name in enumerate(categories)}
-
-    def infer(question_text: str) -> NDArray:
-        weights = np.ones(n, dtype=np.float64)
-        for cat_name, pattern in _PATTERNS.items():
-            if cat_name in cat_index and pattern.search(question_text):
-                weights[cat_index[cat_name]] += 9.0
-        # If nothing matched strongly, general gets a mild boost
-        if weights.max() == 1.0 and "general" in cat_index:
-            weights[cat_index["general"]] += 1.0
-        return weights / weights.sum()
-
-    return infer
-
-
-class CategoryKeywordTool:
-    """Votes for a specific category when its keywords match the query.
-
-    Used as a tool in the CategoryRouter. Each instance wraps one regex
-    pattern and votes for the corresponding category on match, or abstains.
-    """
-
-    def __init__(self, category_name: str, pattern: re.Pattern, categories: tuple[str, ...]):
-        self._category = category_name
-        self._pattern = pattern
-        self._categories = categories
-
-    @property
-    def name(self) -> str:
-        return f"{self._category}_keywords"
-
-    @property
-    def cost(self) -> float:
-        return 0.0
-
-    @property
-    def latency(self) -> float:
-        return 0.0
-
-    def query(self, question: str, candidates: tuple[str, ...]) -> int | None:
-        if self._pattern.search(question):
-            try:
-                return candidates.index(self._category)
-            except ValueError:
-                return None
-        return None
-
-    def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        return np.ones(len(categories), dtype=np.float64)
+    """Return a keyword-based category prior function for research domains."""
+    return make_keyword_category_infer_fn(
+        categories, _PATTERNS, default_category="general", match_boost=9.0,
+    )
 
 
 class LLMCategoryClassifierTool:

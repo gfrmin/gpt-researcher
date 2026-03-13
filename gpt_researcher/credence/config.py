@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from credence.inference.voi import ScoringRule
+from credence_router.config import derive_routing_params, RoutingParams  # noqa: F401
 
 # Config keys added to GPT-Researcher's BaseConfig / DEFAULT_CONFIG
 CREDENCE_DEFAULTS = {
@@ -15,31 +15,6 @@ CREDENCE_DEFAULTS = {
     "CREDENCE_VERBOSE": False,
     "CREDENCE_FEEDBACK_JUDGING": True,
 }
-
-
-def derive_routing_params(effort: float) -> dict:
-    """Derive consistent routing parameters from a single effort value.
-
-    Args:
-        effort: 0.0 (fast/cheap) to 1.0 (thorough/expensive)
-
-    Returns:
-        dict with 'scoring', 'cost_scale', and 'latency_weight' keys
-    """
-    effort = max(0.0, min(1.0, effort))
-    U = 1.0
-    scoring = ScoringRule(
-        reward_correct=U,
-        penalty_wrong=-U / 2,
-        reward_abstain=0.0,
-    )
-    cost_scale = U * 50.0 * (1.0 - effort) ** 2
-    latency_weight = U * 0.05 * (1.0 - effort) ** 2
-    return {
-        "scoring": scoring,
-        "cost_scale": cost_scale,
-        "latency_weight": latency_weight,
-    }
 
 
 def get_credence_config(cfg) -> dict:

@@ -15,9 +15,10 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+from credence_router.tools.keyword_category import KeywordCategoryTool
+
 from gpt_researcher.credence.categories import (
     RESEARCH_CATEGORIES,
-    CategoryKeywordTool,
     LLMCategoryClassifierTool,
     _PATTERNS,
     make_research_category_infer_fn,
@@ -148,27 +149,27 @@ class TestResearchCategories:
 
 class TestCategoryKeywordTool:
     def test_matches_correct_category(self):
-        tool = CategoryKeywordTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
+        tool = KeywordCategoryTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
         result = tool.query("quantum physics research papers", RESEARCH_CATEGORIES)
         assert result == RESEARCH_CATEGORIES.index("scientific")
 
     def test_abstains_on_no_match(self):
-        tool = CategoryKeywordTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
+        tool = KeywordCategoryTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
         result = tool.query("what is the weather today", RESEARCH_CATEGORIES)
         assert result is None
 
     def test_medical_tool_matches_medical(self):
-        tool = CategoryKeywordTool("medical", _PATTERNS["medical"], RESEARCH_CATEGORIES)
+        tool = KeywordCategoryTool("medical", _PATTERNS["medical"], RESEARCH_CATEGORIES)
         result = tool.query("patient diagnosis and treatment options", RESEARCH_CATEGORIES)
         assert result == RESEARCH_CATEGORIES.index("medical")
 
     def test_coverage_all_ones(self):
-        tool = CategoryKeywordTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
+        tool = KeywordCategoryTool("scientific", _PATTERNS["scientific"], RESEARCH_CATEGORIES)
         cov = tool.coverage(RESEARCH_CATEGORIES)
         assert (cov == 1.0).all()
 
     def test_zero_cost(self):
-        tool = CategoryKeywordTool("news", _PATTERNS["news"], RESEARCH_CATEGORIES)
+        tool = KeywordCategoryTool("news", _PATTERNS["news"], RESEARCH_CATEGORIES)
         assert tool.cost == 0.0
         assert tool.latency == 0.0
 
@@ -462,7 +463,7 @@ class TestCredenceManager:
 
         # Capture modified alpha
         if mgr1._last_retriever_idx is not None:
-            old_alpha = mgr1._retriever_tools[mgr1._last_retriever_idx]._cov_alpha.copy()
+            old_alpha = mgr1._retriever_tools[mgr1._last_retriever_idx].coverage_prior.alpha.copy()
         else:
             old_alpha = None
 
@@ -470,7 +471,7 @@ class TestCredenceManager:
         mgr2 = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
 
         if old_alpha is not None and mgr1._last_retriever_idx is not None:
-            new_alpha = mgr2._retriever_tools[mgr1._last_retriever_idx]._cov_alpha
+            new_alpha = mgr2._retriever_tools[mgr1._last_retriever_idx].coverage_prior.alpha
             np.testing.assert_array_almost_equal(old_alpha, new_alpha)
 
         # State file should contain coverage_alpha
@@ -627,7 +628,7 @@ class TestSearchDepthOptimizer:
         opt = SearchDepthOptimizer()
         for tool in opt.tools:
             assert hasattr(tool, "update_coverage")
-            assert hasattr(tool, "_cov_alpha")
+            assert hasattr(tool, "coverage_prior")
 
 
 # --- LLM Routing Wiring Tests ---
@@ -1040,22 +1041,22 @@ class TestUtilityCalibration:
     def test_derive_params_effort_zero(self):
         from gpt_researcher.credence.config import derive_routing_params
         p = derive_routing_params(0.0)
-        assert abs(p["cost_scale"] - 50.0) < 1e-6
-        assert abs(p["latency_weight"] - 0.05) < 1e-6
+        assert abs(p.cost_scale - 50.0) < 1e-6
+        assert abs(p.latency_weight - 0.05) < 1e-6
 
     def test_derive_params_effort_one(self):
         from gpt_researcher.credence.config import derive_routing_params
         p = derive_routing_params(1.0)
-        assert abs(p["cost_scale"]) < 1e-6
-        assert abs(p["latency_weight"]) < 1e-6
+        assert abs(p.cost_scale) < 1e-6
+        assert abs(p.latency_weight) < 1e-6
 
     def test_derive_params_monotonic(self):
         from gpt_researcher.credence.config import derive_routing_params
         prev_cost_scale = float("inf")
         for effort in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]:
             p = derive_routing_params(effort)
-            assert p["cost_scale"] <= prev_cost_scale
-            prev_cost_scale = p["cost_scale"]
+            assert p.cost_scale <= prev_cost_scale
+            prev_cost_scale = p.cost_scale
 
     def test_scoring_consistent_across_routers(self):
         from gpt_researcher.credence.manager import CredenceManager
@@ -1082,7 +1083,7 @@ class TestUtilityCalibration:
         from gpt_researcher.credence.config import derive_routing_params
         from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
         p = derive_routing_params(0.5)
-        opt = SearchDepthOptimizer(scoring=p["scoring"], cost_scale=p["cost_scale"])
+        opt = SearchDepthOptimizer(scoring=p.scoring, cost_scale=p.cost_scale)
         scoring = opt.router.scoring
         assert abs(scoring.reward_correct - 1.0) < 1e-6
         assert abs(scoring.penalty_wrong - (-0.5)) < 1e-6
@@ -1093,16 +1094,16 @@ class TestUtilityCalibration:
         from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
         p = derive_routing_params(0.0)
         opt = SearchDepthOptimizer(
-            scoring=p["scoring"],
-            cost_scale=p["cost_scale"],
-            latency_weight=p["latency_weight"],
+            scoring=p.scoring,
+            cost_scale=p.cost_scale,
+            latency_weight=p.latency_weight,
         )
         # search_more tool: cost = 0.012 * 50.0 = 0.6, latency contrib = 0.05 * 3.0 = 0.15
         # effective_cost = 0.75, which equals max_VOI (3/4 * (1.0 - (-0.5)) = 0.75... wait
         # max_VOI for n=2 = 3/4 * (reward_correct - penalty_wrong) = 3/4 * 1.5 = 1.125
         # But the point is: with these parameters, the optimizer should tend to stop
         search_tool = opt.tools[0]
-        effective_cost = search_tool.cost + p["latency_weight"] * search_tool.latency
+        effective_cost = search_tool.cost + p.latency_weight * search_tool.latency
         # effective_cost should be a significant fraction of max_VOI
         max_voi = 0.75 * (1.0 - (-0.5))  # 3/4 * (reward - penalty) for n=2
         assert effective_cost / max_voi > 0.5
@@ -1113,12 +1114,12 @@ class TestUtilityCalibration:
         from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
         p = derive_routing_params(1.0)
         opt = SearchDepthOptimizer(
-            scoring=p["scoring"],
-            cost_scale=p["cost_scale"],
-            latency_weight=p["latency_weight"],
+            scoring=p.scoring,
+            cost_scale=p.cost_scale,
+            latency_weight=p.latency_weight,
         )
         search_tool = opt.tools[0]
-        effective_cost = search_tool.cost + p["latency_weight"] * search_tool.latency
+        effective_cost = search_tool.cost + p.latency_weight * search_tool.latency
         assert effective_cost < 1e-9
 
     def test_effort_configurable_via_config(self):
@@ -1133,9 +1134,9 @@ class TestUtilityCalibration:
         from gpt_researcher.credence.config import derive_routing_params
         p = derive_routing_params(0.5)
         # Default effort=0.5: cost_scale = 50 * 0.25 = 12.5
-        assert abs(p["cost_scale"] - 12.5) < 1e-6
+        assert abs(p.cost_scale - 12.5) < 1e-6
         # latency_weight = 0.05 * 0.25 = 0.0125
-        assert abs(p["latency_weight"] - 0.0125) < 1e-6
+        assert abs(p.latency_weight - 0.0125) < 1e-6
 
 
 # --- Score Function Tests ---
@@ -1403,7 +1404,7 @@ class TestFeedbackJudge:
         assert mgr.feedback_judge is not None
 
         # Modify some state
-        mgr.feedback_judge.tools[0]._cov_alpha[0] = 42.0
+        mgr.feedback_judge.tools[0].coverage_prior.alpha[0] = 42.0
 
         # Save
         mgr._save_state()
@@ -1411,7 +1412,7 @@ class TestFeedbackJudge:
         # Create new manager to load state
         mgr2 = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
         assert mgr2.feedback_judge is not None
-        assert abs(mgr2.feedback_judge.tools[0]._cov_alpha[0] - 42.0) < 1e-6
+        assert abs(mgr2.feedback_judge.tools[0].coverage_prior.alpha[0] - 42.0) < 1e-6
 
 
 # --- FeedbackJudge VOI Tests ---
@@ -1527,8 +1528,8 @@ class TestCalibration:
         cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
 
         # Record initial heuristic coverage
-        old_alpha = judge.tools[0]._cov_alpha[cat_idx]
-        old_beta = judge.tools[0]._cov_beta[cat_idx]
+        old_alpha = judge.tools[0].coverage_prior.alpha[cat_idx]
+        old_beta = judge.tools[0].coverage_prior.beta[cat_idx]
         old_cov = old_alpha / (old_alpha + old_beta)
 
         # Mock LLM to return "good" (index 0), heuristic will vote "bad" (index 1)
@@ -1546,8 +1547,8 @@ class TestCalibration:
             judge.judge_quality("context_sufficiency", "", "test"),
         )
 
-        new_alpha = judge.tools[0]._cov_alpha[cat_idx]
-        new_beta = judge.tools[0]._cov_beta[cat_idx]
+        new_alpha = judge.tools[0].coverage_prior.alpha[cat_idx]
+        new_beta = judge.tools[0].coverage_prior.beta[cat_idx]
         new_cov = new_alpha / (new_alpha + new_beta)
 
         # Check if LLM was actually queried (depends on VOI math)
@@ -1562,7 +1563,7 @@ class TestCalibration:
 
         judge = FeedbackJudge()
         cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
-        old_alpha = judge.tools[0]._cov_alpha[cat_idx]
+        old_alpha = judge.tools[0].coverage_prior.alpha[cat_idx]
 
         # Mock LLM to agree with heuristic: both say "good" for long content
         llm_called = [False]
@@ -1579,7 +1580,7 @@ class TestCalibration:
         )
 
         if llm_called[0]:
-            new_alpha = judge.tools[0]._cov_alpha[cat_idx]
+            new_alpha = judge.tools[0].coverage_prior.alpha[cat_idx]
             assert new_alpha > old_alpha
 
     def test_no_calibration_when_llm_not_queried(self):
@@ -1589,8 +1590,8 @@ class TestCalibration:
 
         judge = FeedbackJudge()
         cat_idx = FEEDBACK_CATEGORIES.index("context_sufficiency")
-        old_alpha = judge.tools[0]._cov_alpha[cat_idx].copy()
-        old_beta = judge.tools[0]._cov_beta[cat_idx].copy()
+        old_alpha = judge.tools[0].coverage_prior.alpha[cat_idx].copy()
+        old_beta = judge.tools[0].coverage_prior.beta[cat_idx].copy()
 
         # Track LLM calls
         llm_called = []
@@ -1609,8 +1610,8 @@ class TestCalibration:
 
         if not llm_called:
             # LLM was not called → no calibration should have happened
-            assert judge.tools[0]._cov_alpha[cat_idx] == old_alpha
-            assert judge.tools[0]._cov_beta[cat_idx] == old_beta
+            assert judge.tools[0].coverage_prior.alpha[cat_idx] == old_alpha
+            assert judge.tools[0].coverage_prior.beta[cat_idx] == old_beta
 
     def test_llm_coverage_stays_fixed(self):
         """LLM tool coverage should not change after calibration."""
@@ -1618,8 +1619,8 @@ class TestCalibration:
         from gpt_researcher.credence.judge import FeedbackJudge, FEEDBACK_CATEGORIES
 
         judge = FeedbackJudge()
-        old_alpha = judge.tools[1]._cov_alpha.copy()
-        old_beta = judge.tools[1]._cov_beta.copy()
+        old_alpha = judge.tools[1].coverage_prior.alpha.copy()
+        old_beta = judge.tools[1].coverage_prior.beta.copy()
 
         # Mock LLM to return a vote
         def mock_llm_query(question, candidates):
@@ -1634,8 +1635,8 @@ class TestCalibration:
             )
 
         # LLM coverage (oracle) should be completely unchanged
-        np.testing.assert_array_equal(judge.tools[1]._cov_alpha, old_alpha)
-        np.testing.assert_array_equal(judge.tools[1]._cov_beta, old_beta)
+        np.testing.assert_array_equal(judge.tools[1].coverage_prior.alpha, old_alpha)
+        np.testing.assert_array_equal(judge.tools[1].coverage_prior.beta, old_beta)
 
 
 class TestAgentSelectionRoundtrip:

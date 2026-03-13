@@ -20,14 +20,13 @@ from numpy.typing import NDArray
 
 from credence_router.router import Router
 from credence_router.tool import Tool
+from credence_router.tools.coverage_prior import CoveragePrior
 
 from .categories import RESEARCH_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
 _DEPTH_CANDIDATES = ("search_more", "stop_and_write")
-
-_PRIOR_STRENGTH = 10.0
 
 # Regex to extract context signals from the structured depth question
 _CONTEXT_RE = re.compile(r"Context gathered: (\d+) chars from (\d+) sub-queries")
@@ -65,9 +64,9 @@ class SearchMoreTool:
     ):
         self._cost_scale = cost_scale
         self._search_cost = search_cost
-        prior = 0.6
-        self._cov_alpha = np.full(len(categories), prior * _PRIOR_STRENGTH, dtype=np.float64)
-        self._cov_beta = np.full(len(categories), (1.0 - prior) * _PRIOR_STRENGTH, dtype=np.float64)
+        self.coverage_prior = CoveragePrior.from_priors(
+            categories, {c: 0.6 for c in categories}, strength=10.0,
+        )
 
     @property
     def name(self) -> str:
@@ -97,13 +96,10 @@ class SearchMoreTool:
         return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+        return self.coverage_prior.coverage()
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
-        if was_useful:
-            self._cov_alpha += category_posterior
-        else:
-            self._cov_beta += category_posterior
+        self.coverage_prior.update(category_posterior, was_useful)
 
 
 class StopAndWriteTool:
@@ -118,14 +114,7 @@ class StopAndWriteTool:
             "scientific": 0.3, "medical": 0.3, "news": 0.7, "technical": 0.4,
             "historical": 0.5, "legal": 0.3, "statistical": 0.3, "general": 0.7,
         }
-        self._cov_alpha = np.array(
-            [priors.get(cat, 0.5) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
-        self._cov_beta = np.array(
-            [(1.0 - priors.get(cat, 0.5)) * _PRIOR_STRENGTH for cat in categories],
-            dtype=np.float64,
-        )
+        self.coverage_prior = CoveragePrior.from_priors(categories, priors, strength=10.0)
 
     @property
     def name(self) -> str:
@@ -155,13 +144,10 @@ class StopAndWriteTool:
         return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:
-        return np.clip(self._cov_alpha / (self._cov_alpha + self._cov_beta), 0.1, 1.0)
+        return self.coverage_prior.coverage()
 
     def update_coverage(self, category_posterior: NDArray[np.float64], was_useful: bool) -> None:
-        if was_useful:
-            self._cov_alpha += category_posterior
-        else:
-            self._cov_beta += category_posterior
+        self.coverage_prior.update(category_posterior, was_useful)
 
 
 class SearchDepthOptimizer:

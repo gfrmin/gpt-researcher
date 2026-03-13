@@ -15,9 +15,10 @@ from pathlib import Path
 import numpy as np
 from credence_router.router import Router
 
+from credence_router.tools.keyword_category import KeywordCategoryTool
+
 from .categories import (
     RESEARCH_CATEGORIES,
-    CategoryKeywordTool,
     LLMCategoryClassifierTool,
     _PATTERNS,
 )
@@ -53,9 +54,9 @@ class CredenceManager:
 
         # Derive consistent routing params from effort
         params = derive_routing_params(self._cred_cfg["credence_effort"])
-        self._scoring = params["scoring"]
-        self._cost_scale = params["cost_scale"]
-        self._latency_weight = params["latency_weight"]
+        self._scoring = params.scoring
+        self._cost_scale = params.cost_scale
+        self._latency_weight = params.latency_weight
 
         # Track last-used tool index for coverage updates
         self._last_retriever_idx: int | None = None
@@ -118,7 +119,7 @@ class CredenceManager:
     def _build_category_router(self, cfg) -> Router:
         """Build a Router whose candidates are research categories."""
         keyword_tools = [
-            CategoryKeywordTool(cat, pattern, self._categories)
+            KeywordCategoryTool(cat, pattern, self._categories)
             for cat, pattern in _PATTERNS.items()
         ]
         llm_tool = LLMCategoryClassifierTool(self._categories, cfg)
@@ -375,8 +376,8 @@ class CredenceManager:
     def _coverage_betas(tools) -> tuple[dict, dict]:
         """Extract coverage alpha/beta dicts from a list of tools."""
         return (
-            {t.name: t._cov_alpha.tolist() for t in tools},
-            {t.name: t._cov_beta.tolist() for t in tools},
+            {t.name: t.coverage_prior.alpha.tolist() for t in tools if hasattr(t, 'coverage_prior')},
+            {t.name: t.coverage_prior.beta.tolist() for t in tools if hasattr(t, 'coverage_prior')},
         )
 
     def _save_state(self) -> None:
@@ -428,10 +429,10 @@ class CredenceManager:
         cov_alpha = state_section.get("coverage_alpha", {})
         cov_beta = state_section.get("coverage_beta", {})
         for tool in tools:
-            if tool.name in cov_alpha:
-                tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
-            if tool.name in cov_beta:
-                tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+            if hasattr(tool, 'coverage_prior') and tool.name in cov_alpha:
+                tool.coverage_prior.alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+            if hasattr(tool, 'coverage_prior') and tool.name in cov_beta:
+                tool.coverage_prior.beta = np.array(cov_beta[tool.name], dtype=np.float64)
 
     @staticmethod
     def _refresh_all_tool_coverages(router: Router, tools) -> None:

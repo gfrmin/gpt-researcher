@@ -118,7 +118,8 @@ async def generate_sub_queries(
 
     # Report outcome to credence manager for learning
     if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-        credence_manager.report_llm_outcome(isinstance(parsed, list) and len(parsed) > 0)
+        from ..credence.feedback import evaluate_subquery_quality
+        credence_manager.report_llm_outcome(evaluate_subquery_quality(parsed, query))
 
     return parsed
 

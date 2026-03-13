@@ -384,6 +384,20 @@ class ResearchConductor:
                             break
 
                 context = context_parts
+
+                # Depth feedback: evaluate stop/continue decision
+                if credence and credence.enabled and context_parts:
+                    from ..credence.feedback import evaluate_context_quality
+                    final_context = " ".join(context_parts)
+                    stopped_early = queries_completed < len(sub_queries)
+                    if stopped_early:
+                        # Stopped early -> correct if context is good quality
+                        credence.report_depth_outcome(evaluate_context_quality(final_context))
+                    else:
+                        # Searched everything -> correct if last batch added >= 10% new content
+                        if len(context_parts) > batch_size:
+                            pre_last = " ".join(context_parts[:-batch_size])
+                            credence.report_depth_outcome(len(final_context) > len(pre_last) * 1.1)
             else:
                 # Original behavior: all sub-queries in parallel
                 context = await asyncio.gather(
@@ -399,11 +413,34 @@ class ResearchConductor:
             if context:
                 combined_context = " ".join(context)
                 self.logger.info(f"Combined context size: {len(combined_context)}")
+                # Category feedback: validate predicted category against gathered context
+                self._report_category_feedback(query, combined_context)
                 return combined_context
             return []
         except Exception as e:
             self.logger.error(f"Error during web search: {e}", exc_info=True)
             return []
+
+    def _report_category_feedback(self, query: str, context: str) -> None:
+        """Report category feedback by validating predicted vs actual category."""
+        credence = getattr(self.researcher, "credence_manager", None)
+        if not (credence and credence.enabled):
+            return
+        try:
+            from ..credence.categories import _PATTERNS, RESEARCH_CATEGORIES
+            context_sample = context[:5000]
+            context_scores = {cat: len(pat.findall(context_sample)) for cat, pat in _PATTERNS.items()}
+            if not any(context_scores.values()):
+                return  # no signal
+            cat_answer = credence.category_router.solve(query, candidates=credence._categories)
+            if cat_answer.choice is None:
+                return
+            predicted_cat = RESEARCH_CATEGORIES[cat_answer.choice]
+            max_score = max(context_scores.values())
+            correct = context_scores.get(predicted_cat, 0) >= max_score * 0.5
+            credence.report_category_outcome(correct)
+        except Exception as e:
+            self.logger.debug(f"Category feedback skipped: {e}")
 
     def _get_mcp_strategy(self) -> str:
         """

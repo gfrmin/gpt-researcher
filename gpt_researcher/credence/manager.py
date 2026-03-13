@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from credence.inference.voi import ScoringRule, ToolConfig
+from credence.inference.voi import ToolConfig
 from credence_router.router import Router
 
 from .categories import (
@@ -22,7 +22,7 @@ from .categories import (
     LLMCategoryClassifierTool,
     _PATTERNS,
 )
-from .config import get_credence_config
+from .config import derive_routing_params, get_credence_config
 from .depth_optimizer import SearchDepthOptimizer
 from .llm_tool import LLMTool
 from .retriever_tool import RetrieverTool
@@ -49,8 +49,13 @@ class CredenceManager:
         self._cred_cfg = get_credence_config(cfg)
         self._categories = RESEARCH_CATEGORIES
         self._state_path = Path(self._cred_cfg["credence_state_path"])
-        self._latency_weight = self._cred_cfg["credence_latency_weight"]
         self._verbose = self._cred_cfg["credence_verbose"]
+
+        # Derive consistent routing params from effort
+        params = derive_routing_params(self._cred_cfg["credence_effort"])
+        self._scoring = params["scoring"]
+        self._cost_scale = params["cost_scale"]
+        self._latency_weight = params["latency_weight"]
 
         # Track last-used tool index for coverage updates
         self._last_retriever_idx: int | None = None
@@ -80,6 +85,8 @@ class CredenceManager:
             self.depth_optimizer = SearchDepthOptimizer(
                 categories=self._categories,
                 latency_weight=self._latency_weight,
+                scoring=self._scoring,
+                cost_scale=self._cost_scale,
             )
 
         # Load persisted state if it exists
@@ -132,13 +139,15 @@ class CredenceManager:
             logger.info("Fewer than 2 non-MCP retrievers, skipping retriever routing")
             return
 
-        self._retriever_tools = [RetrieverTool(rc, self._categories) for rc in non_mcp]
-        scoring = ScoringRule(reward_correct=0.01, penalty_wrong=-0.005, reward_abstain=0.0)
+        self._retriever_tools = [
+            RetrieverTool(rc, self._categories, cost_scale=self._cost_scale)
+            for rc in non_mcp
+        ]
 
         self.retriever_router = Router(
             tools=self._retriever_tools,
             categories=self._categories,
-            scoring=scoring,
+            scoring=self._scoring,
             latency_weight=self._latency_weight,
             category_infer_fn=category_infer_fn,
         )
@@ -149,23 +158,22 @@ class CredenceManager:
         """Initialize Phase 2 LLM model router."""
         tiers = []
         if hasattr(cfg, "fast_llm_model") and cfg.fast_llm_model:
-            tiers.append(LLMTool("fast", cfg.fast_llm_model, self._categories))
+            tiers.append(LLMTool("fast", cfg.fast_llm_model, self._categories, cost_scale=self._cost_scale))
         if hasattr(cfg, "smart_llm_model") and cfg.smart_llm_model:
-            tiers.append(LLMTool("smart", cfg.smart_llm_model, self._categories))
+            tiers.append(LLMTool("smart", cfg.smart_llm_model, self._categories, cost_scale=self._cost_scale))
         if hasattr(cfg, "strategic_llm_model") and cfg.strategic_llm_model:
-            tiers.append(LLMTool("strategic", cfg.strategic_llm_model, self._categories))
+            tiers.append(LLMTool("strategic", cfg.strategic_llm_model, self._categories, cost_scale=self._cost_scale))
 
         if len(tiers) < 2:
             logger.info("Fewer than 2 LLM tiers configured, skipping LLM routing")
             return
 
         self._llm_tools = tiers
-        scoring = ScoringRule(reward_correct=0.01, penalty_wrong=-0.005, reward_abstain=0.0)
 
         self.llm_router = Router(
             tools=tiers,
             categories=self._categories,
-            scoring=scoring,
+            scoring=self._scoring,
             latency_weight=self._latency_weight,
             category_infer_fn=category_infer_fn,
         )

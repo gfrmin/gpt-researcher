@@ -116,3 +116,178 @@ def evaluate_report_quality(
     # Count markdown headers as a proxy for structure
     header_count = sum(1 for line in report.split("\n") if line.strip().startswith("#"))
     return header_count >= min_sections
+
+
+# --- Task-specific evaluation functions ---
+
+_DEGENERATE_PATTERNS = re.compile(
+    r"(I cannot|I can't|I'm unable|As an AI|I don't have access|I apologize)",
+    re.IGNORECASE,
+)
+
+
+def evaluate_subquery_quality(queries: list, original_query: str) -> bool:
+    """Evaluate whether generated sub-queries are diverse and useful.
+
+    Args:
+        queries: List of generated sub-query strings
+        original_query: The original research query
+
+    Returns:
+        True if sub-queries meet diversity and coverage thresholds
+    """
+    if not isinstance(queries, list) or len(queries) < 2:
+        return False
+
+    # Each query should be 10-300 chars
+    if not all(isinstance(q, str) and 10 <= len(q) <= 300 for q in queries):
+        return False
+
+    # Diversity: pairwise keyword overlap < 0.8
+    kw_sets = [_extract_keywords(q) for q in queries]
+    for i in range(len(kw_sets)):
+        for j in range(i + 1, len(kw_sets)):
+            if kw_sets[i] and kw_sets[j]:
+                overlap = len(kw_sets[i] & kw_sets[j]) / max(len(kw_sets[i]), len(kw_sets[j]))
+                if overlap >= 0.8:
+                    return False
+
+    # Coverage: >= 50% of sub-queries introduce new keywords not in original
+    original_kw = _extract_keywords(original_query)
+    new_count = sum(1 for ks in kw_sets if ks - original_kw)
+    if new_count < len(queries) * 0.5:
+        return False
+
+    return True
+
+
+def evaluate_llm_report_quality(text: str, query: str, task_hint: str) -> bool:
+    """Evaluate LLM output quality based on task type.
+
+    Scoring: must get >= 3 of 5 points.
+
+    Args:
+        text: The LLM-generated text
+        query: The original query
+        task_hint: Task type (report_writing, introduction_writing, etc.)
+
+    Returns:
+        True if text scores >= 3/5
+    """
+    if not text or not text.strip():
+        return False
+
+    score = 0
+    stripped = text.strip()
+
+    # 1. Length appropriate for task
+    length_thresholds = {
+        "report_writing": 1000,
+        "introduction_writing": 200,
+        "conclusion_writing": 200,
+        "summarize": 100,
+    }
+    threshold = length_thresholds.get(task_hint, 100)
+    if len(stripped) >= threshold:
+        score += 1
+
+    # 2. Structure present
+    header_count = sum(1 for line in stripped.split("\n") if line.strip().startswith("#"))
+    paragraph_breaks = stripped.count("\n\n")
+    if task_hint == "report_writing":
+        if header_count >= 2:
+            score += 1
+    else:
+        if paragraph_breaks >= 1:
+            score += 1
+
+    # 3. Query relevance: keyword overlap >= 0.3
+    query_kw = _extract_keywords(query)
+    text_kw = _extract_keywords(stripped)
+    if query_kw:
+        overlap = len(query_kw & text_kw) / len(query_kw)
+        if overlap >= 0.3:
+            score += 1
+    else:
+        score += 1  # no query keywords to check against
+
+    # 4. Not degenerate
+    lines = stripped.split("\n")
+    has_degenerate = bool(_DEGENERATE_PATTERNS.search(stripped))
+    # Check for repeated lines (> 3 times)
+    from collections import Counter
+    line_counts = Counter(line.strip() for line in lines if line.strip())
+    has_repetition = any(c > 3 for c in line_counts.values())
+    if not has_degenerate and not has_repetition:
+        score += 1
+
+    # 5. Sufficient sentences (>= 3)
+    sentences = re.split(r'[.!?]+', stripped)
+    distinct_sentences = {s.strip() for s in sentences if len(s.strip()) > 10}
+    if len(distinct_sentences) >= 3:
+        score += 1
+
+    return score >= 3
+
+
+def evaluate_agent_selection_quality(
+    agent_name: str, role_prompt: str, query: str,
+) -> bool:
+    """Evaluate whether agent selection produced a meaningful result.
+
+    Args:
+        agent_name: Name of the selected agent
+        role_prompt: The agent's role prompt
+        query: The original query
+
+    Returns:
+        True if agent selection is non-default and relevant
+    """
+    if not agent_name or agent_name == "Default Agent":
+        return False
+    if not role_prompt or len(role_prompt) < 20:
+        return False
+    # At least one keyword overlap between role prompt and query
+    role_kw = _extract_keywords(role_prompt)
+    query_kw = _extract_keywords(query)
+    if role_kw and query_kw and not (role_kw & query_kw):
+        return False
+    return True
+
+
+def evaluate_curation_quality(
+    curated: list, originals: list, query: str,
+) -> bool:
+    """Evaluate whether source curation produced useful filtering.
+
+    Args:
+        curated: Curated list of sources
+        originals: Original list of sources
+        query: The research query
+
+    Returns:
+        True if curation is non-empty, filters, and relevant
+    """
+    if not curated or not isinstance(curated, list):
+        return False
+    # Curation should filter, not hallucinate
+    if len(curated) > len(originals):
+        return False
+    # Each source should have a url/href key
+    if not all(
+        isinstance(s, dict) and (s.get("url") or s.get("href"))
+        for s in curated
+    ):
+        return False
+    # At least one source has keyword overlap with query
+    query_kw = _extract_keywords(query)
+    if query_kw:
+        has_overlap = any(
+            _extract_keywords(
+                s.get("body", "") + " " + s.get("title", "") + " " + s.get("url", "") + " " + s.get("href", "")
+            ) & query_kw
+            for s in curated
+        )
+        if not has_overlap:
+            return False
+    return True

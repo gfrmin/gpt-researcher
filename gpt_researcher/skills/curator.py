@@ -78,7 +78,8 @@ class SourceCurator:
             # Report outcome to credence manager for learning
             cm = getattr(self.researcher, 'credence_manager', None)
             if cm and hasattr(cm, 'report_llm_outcome'):
-                cm.report_llm_outcome(isinstance(curated_sources, list) and len(curated_sources) > 0)
+                from ..credence.feedback import evaluate_curation_quality
+                cm.report_llm_outcome(evaluate_curation_quality(curated_sources, source_data, self.researcher.query))
 
             print(f"\n\nFinal Curated sources {len(source_data)} sources: {curated_sources}")
 

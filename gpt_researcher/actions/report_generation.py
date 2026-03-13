@@ -57,6 +57,9 @@ async def write_report_introduction(
             task_hint="introduction_writing",
             **kwargs
         )
+        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+            from ..credence.feedback import evaluate_llm_report_quality
+            credence_manager.report_llm_outcome(evaluate_llm_report_quality(introduction, query, "introduction_writing"))
         return introduction
     except Exception as e:
         logger.error(f"Error in generating report introduction: {e}")
@@ -112,6 +115,9 @@ async def write_conclusion(
             task_hint="conclusion_writing",
             **kwargs
         )
+        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+            from ..credence.feedback import evaluate_llm_report_quality
+            credence_manager.report_llm_outcome(evaluate_llm_report_quality(conclusion, query, "conclusion_writing"))
         return conclusion
     except Exception as e:
         logger.error(f"Error in writing conclusion: {e}")
@@ -325,6 +331,7 @@ Place each image on its own line after the relevant section header or paragraph.
 
     # Report outcome to credence manager for learning
     if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
-        credence_manager.report_llm_outcome(bool(report) and len(report) > 200)
+        from ..credence.feedback import evaluate_llm_report_quality
+        credence_manager.report_llm_outcome(evaluate_llm_report_quality(report, query, "report_writing"))
 
     return report

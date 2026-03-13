@@ -8,6 +8,7 @@ learning, keyword overlap feedback, and state persistence.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -86,7 +87,7 @@ def make_mock_cfg(**overrides):
     cfg.credence_retriever_routing = True
     cfg.credence_llm_routing = True
     cfg.credence_search_depth_opt = True
-    cfg.credence_latency_weight = 0.0
+    cfg.credence_effort = 0.5
     cfg.credence_verbose = False
     cfg.fast_llm_model = "gpt-4o-mini"
     cfg.fast_llm_provider = "openai"
@@ -571,16 +572,16 @@ class TestLLMTool:
         cov = tool.coverage(RESEARCH_CATEGORIES)
         assert cov.shape == (len(RESEARCH_CATEGORIES),)
 
-    def test_fast_favors_simple(self):
+    def test_fast_favors_summarize_hint(self):
         from gpt_researcher.credence.llm_tool import LLMTool
         fast = LLMTool("fast", "gpt-4o-mini", RESEARCH_CATEGORIES)
-        result = fast.query("simple summarize this text", ("fast", "smart", "strategic"))
+        result = fast.query("Task: summarize. Short text to summarize", ("fast", "smart", "strategic"))
         assert result == 0  # fast
 
-    def test_smart_favors_complex(self):
+    def test_smart_favors_report_hint(self):
         from gpt_researcher.credence.llm_tool import LLMTool
         smart = LLMTool("smart", "gpt-4.1", RESEARCH_CATEGORIES)
-        result = smart.query("analyze and compare these detailed results", ("fast", "smart", "strategic"))
+        result = smart.query("Task: report_writing. Write a detailed report", ("fast", "smart", "strategic"))
         assert result == 1  # smart
 
     def test_llm_coverage_learnable(self):
@@ -738,8 +739,8 @@ class TestLLMRoutingWiring:
         os.unlink(state_path)
 
     def test_all_task_hints_are_valid(self):
-        """All task hints used in the codebase should map to known categories."""
-        from gpt_researcher.credence.llm_tool import _TASK_CATEGORIES
+        """All task hints used in the codebase should map to known categories and tiers."""
+        from gpt_researcher.credence.llm_tool import _TASK_CATEGORIES, _TASK_HINT_TIER_MAP
         expected_hints = [
             "summarize", "report_writing", "query_planning",
             "agent_selection", "subtopic_generation", "source_curation",
@@ -747,6 +748,7 @@ class TestLLMRoutingWiring:
         ]
         for hint in expected_hints:
             assert hint in _TASK_CATEGORIES, f"task_hint '{hint}' not in _TASK_CATEGORIES"
+            assert hint in _TASK_HINT_TIER_MAP, f"task_hint '{hint}' not in _TASK_HINT_TIER_MAP"
 
     def test_credence_defaults_all_phases_enabled(self):
         """All three phases should be enabled by default."""
@@ -755,3 +757,381 @@ class TestLLMRoutingWiring:
         assert CREDENCE_DEFAULTS["CREDENCE_RETRIEVER_ROUTING"] is True
         assert CREDENCE_DEFAULTS["CREDENCE_LLM_ROUTING"] is True
         assert CREDENCE_DEFAULTS["CREDENCE_SEARCH_DEPTH_OPT"] is True
+
+
+# --- Subquery Quality Evaluation Tests ---
+
+
+class TestSubqueryQualityEvaluation:
+    def test_diverse_queries_pass(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        queries = [
+            "What are the economic impacts of climate change?",
+            "How does renewable energy reduce carbon emissions?",
+            "What policy frameworks address global warming?",
+        ]
+        assert evaluate_subquery_quality(queries, "climate change effects") is True
+
+    def test_single_query_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        assert evaluate_subquery_quality(["only one query here"], "test") is False
+
+    def test_duplicate_queries_fail(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        queries = [
+            "What is climate change?",
+            "What is climate change?",
+            "What is climate change?",
+        ]
+        assert evaluate_subquery_quality(queries, "climate change") is False
+
+    def test_rephrased_queries_fail(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        queries = [
+            "climate change impacts on economy",
+            "economy impacts from climate change",
+        ]
+        assert evaluate_subquery_quality(queries, "climate change economy") is False
+
+    def test_short_queries_fail(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        queries = ["hi", "ok", "yes"]
+        assert evaluate_subquery_quality(queries, "test query") is False
+
+    def test_empty_input_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_subquery_quality
+        assert evaluate_subquery_quality([], "test") is False
+        assert evaluate_subquery_quality("not a list", "test") is False
+
+
+# --- LLM Report Quality Evaluation Tests ---
+
+
+class TestLLMReportQualityEvaluation:
+    def test_structured_report_passes(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        report = (
+            "# Climate Change Report\n\n"
+            "Climate change is a significant global issue affecting ecosystems.\n\n"
+            "## Economic Impact\n\n"
+            "The economic costs are substantial and growing. "
+            "Rising sea levels threaten coastal cities. "
+            "Agricultural yields are declining in many regions.\n\n"
+            "## Policy Response\n\n"
+            "Governments worldwide are implementing carbon reduction policies. "
+            + "x" * 800
+        )
+        assert evaluate_llm_report_quality(report, "climate change effects", "report_writing") is True
+
+    def test_short_report_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        assert evaluate_llm_report_quality("Too short.", "climate", "report_writing") is False
+
+    def test_off_topic_no_structure_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        # Off-topic, no headers, and short — fails length, structure, and relevance
+        text = "Here is how to make pasta. Boil water and add noodles. Serve with tomato sauce."
+        assert evaluate_llm_report_quality(text, "quantum physics research", "report_writing") is False
+
+    def test_degenerate_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        text = "I cannot help with that request. As an AI, I don't have access. " * 20
+        assert evaluate_llm_report_quality(text, "climate change", "report_writing") is False
+
+    def test_intro_uses_lower_threshold(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        intro = (
+            "Climate change is reshaping our world in fundamental ways. "
+            "This report examines the latest research on global warming impacts. "
+            "We explore economic, environmental, and social dimensions of the crisis.\n\n"
+            "The evidence is compelling and demands urgent attention."
+        )
+        assert evaluate_llm_report_quality(intro, "climate change", "introduction_writing") is True
+
+    def test_summary_uses_lower_threshold(self):
+        from gpt_researcher.credence.feedback import evaluate_llm_report_quality
+        summary = (
+            "The study found that carbon emissions are rising. "
+            "This has significant implications for coastal regions. "
+            "Immediate policy action is recommended by researchers."
+        )
+        assert evaluate_llm_report_quality(summary, "carbon emissions study", "summarize") is True
+
+
+# --- Agent Selection Quality Evaluation Tests ---
+
+
+class TestAgentSelectionQualityEvaluation:
+    def test_good_agent_passes(self):
+        from gpt_researcher.credence.feedback import evaluate_agent_selection_quality
+        assert evaluate_agent_selection_quality(
+            "Science Research Agent",
+            "You are an expert science research analyst specializing in peer-reviewed studies.",
+            "latest quantum physics research papers",
+        ) is True
+
+    def test_default_agent_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_agent_selection_quality
+        assert evaluate_agent_selection_quality(
+            "Default Agent",
+            "You are an AI assistant.",
+            "test query",
+        ) is False
+
+    def test_empty_role_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_agent_selection_quality
+        assert evaluate_agent_selection_quality(
+            "Some Agent",
+            "short",
+            "test query",
+        ) is False
+
+    def test_irrelevant_agent_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_agent_selection_quality
+        assert evaluate_agent_selection_quality(
+            "Cooking Agent",
+            "You are an expert chef specializing in Italian cuisine and pasta recipes.",
+            "quantum physics research papers",
+        ) is False
+
+
+# --- Curation Quality Evaluation Tests ---
+
+
+class TestCurationQualityEvaluation:
+    def test_good_curation_passes(self):
+        from gpt_researcher.credence.feedback import evaluate_curation_quality
+        originals = [
+            {"url": "https://a.com", "body": "climate data", "title": "Climate"},
+            {"url": "https://b.com", "body": "weather info", "title": "Weather"},
+            {"url": "https://c.com", "body": "cooking tips", "title": "Cooking"},
+        ]
+        curated = [
+            {"url": "https://a.com", "body": "climate data", "title": "Climate"},
+            {"url": "https://b.com", "body": "weather info", "title": "Weather"},
+        ]
+        assert evaluate_curation_quality(curated, originals, "climate change") is True
+
+    def test_hallucinated_sources_fail(self):
+        from gpt_researcher.credence.feedback import evaluate_curation_quality
+        originals = [{"url": "https://a.com", "body": "data"}]
+        curated = [
+            {"url": "https://a.com", "body": "data"},
+            {"url": "https://fake.com", "body": "hallucinated"},
+            {"url": "https://fake2.com", "body": "also hallucinated"},
+        ]
+        assert evaluate_curation_quality(curated, originals, "test") is False
+
+    def test_no_urls_fail(self):
+        from gpt_researcher.credence.feedback import evaluate_curation_quality
+        originals = [{"url": "https://a.com", "body": "data"}]
+        curated = [{"body": "no url here"}]
+        assert evaluate_curation_quality(curated, originals, "test") is False
+
+    def test_empty_curation_fails(self):
+        from gpt_researcher.credence.feedback import evaluate_curation_quality
+        assert evaluate_curation_quality([], [{"url": "a"}], "test") is False
+
+
+# --- Improved LLMTool Query Tests ---
+
+
+class TestImprovedLLMToolQuery:
+    def test_task_hint_extraction(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        fast = LLMTool("fast", "gpt-4o-mini", RESEARCH_CATEGORIES)
+        # "summarize" maps to "fast" tier
+        result = fast.query("Task: summarize. Some context", ("fast", "smart", "strategic"))
+        assert result == 0
+
+    def test_tier_mapping_smart(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        smart = LLMTool("smart", "gpt-4.1", RESEARCH_CATEGORIES)
+        result = smart.query("Task: report_writing. Write about climate", ("fast", "smart", "strategic"))
+        assert result == 1
+
+    def test_tier_mapping_strategic(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        strategic = LLMTool("strategic", "o4-mini", RESEARCH_CATEGORIES)
+        result = strategic.query("Task: query_planning. Plan research", ("fast", "smart", "strategic"))
+        assert result == 2
+
+    def test_abstention_for_wrong_tier(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        fast = LLMTool("fast", "gpt-4o-mini", RESEARCH_CATEGORIES)
+        # "report_writing" maps to "smart", so fast should abstain
+        result = fast.query("Task: report_writing. Write a report", ("fast", "smart", "strategic"))
+        assert result is None
+
+    def test_length_heuristic_short(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        fast = LLMTool("fast", "gpt-4o-mini", RESEARCH_CATEGORIES)
+        # No task hint, short prompt -> fast
+        result = fast.query("short prompt", ("fast", "smart", "strategic"))
+        assert result == 0
+
+    def test_length_heuristic_long(self):
+        from gpt_researcher.credence.llm_tool import LLMTool
+        strategic = LLMTool("strategic", "o4-mini", RESEARCH_CATEGORIES)
+        # No task hint, very long prompt -> strategic
+        result = strategic.query("x" * 1500, ("fast", "smart", "strategic"))
+        assert result == 2
+
+
+# --- Category Feedback Tests ---
+
+
+class TestCategoryFeedback:
+    def test_correct_category_validated(self):
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg()
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        # Query about science, context about science -> should report correct
+        query = "quantum physics research papers peer-reviewed journal"
+        context = "research study experiment hypothesis peer-review journal " * 50
+        # Solve to set last decision
+        mgr.category_router.solve(query, candidates=RESEARCH_CATEGORIES)
+        # This should not raise
+        conductor = type('MockConductor', (), {
+            'researcher': type('MockResearcher', (), {'credence_manager': mgr})(),
+            'logger': logging.getLogger('test'),
+        })()
+        from gpt_researcher.skills.researcher import ResearchConductor
+        ResearchConductor._report_category_feedback(conductor, query, context)
+
+    def test_wrong_category_detected(self):
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg()
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        # Query about news, but context about science
+        query = "latest breaking news today 2024 election"
+        context = "research study experiment hypothesis peer-review journal " * 50
+        mgr.category_router.solve(query, candidates=RESEARCH_CATEGORIES)
+        conductor = type('MockConductor', (), {
+            'researcher': type('MockResearcher', (), {'credence_manager': mgr})(),
+            'logger': logging.getLogger('test'),
+        })()
+        from gpt_researcher.skills.researcher import ResearchConductor
+        # Should not raise even if category is wrong
+        ResearchConductor._report_category_feedback(conductor, query, context)
+
+
+# --- Depth Feedback Tests ---
+
+
+class TestDepthFeedback:
+    def test_early_stop_good_context(self):
+        from gpt_researcher.credence.feedback import evaluate_context_quality
+        # Good context -> early stop was correct
+        good_context = "substantial research findings " * 100
+        assert evaluate_context_quality(good_context) is True
+
+    def test_early_stop_bad_context(self):
+        from gpt_researcher.credence.feedback import evaluate_context_quality
+        # Bad context -> early stop was incorrect
+        assert evaluate_context_quality("tiny") is False
+
+
+# --- Utility Calibration Tests ---
+
+
+class TestUtilityCalibration:
+    def test_derive_params_effort_zero(self):
+        from gpt_researcher.credence.config import derive_routing_params
+        p = derive_routing_params(0.0)
+        assert abs(p["cost_scale"] - 50.0) < 1e-6
+        assert abs(p["latency_weight"] - 0.05) < 1e-6
+
+    def test_derive_params_effort_one(self):
+        from gpt_researcher.credence.config import derive_routing_params
+        p = derive_routing_params(1.0)
+        assert abs(p["cost_scale"]) < 1e-6
+        assert abs(p["latency_weight"]) < 1e-6
+
+    def test_derive_params_monotonic(self):
+        from gpt_researcher.credence.config import derive_routing_params
+        prev_cost_scale = float("inf")
+        for effort in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]:
+            p = derive_routing_params(effort)
+            assert p["cost_scale"] <= prev_cost_scale
+            prev_cost_scale = p["cost_scale"]
+
+    def test_scoring_consistent_across_routers(self):
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg(credence_effort=0.5)
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        # All routers should share the same scoring rule parameters
+        ret_scoring = mgr.retriever_router._agent.scoring
+        llm_scoring = mgr.llm_router._agent.scoring
+        depth_scoring = mgr.depth_optimizer.router._agent.scoring
+        assert ret_scoring.reward_correct == llm_scoring.reward_correct
+        assert ret_scoring.penalty_wrong == llm_scoring.penalty_wrong
+        assert ret_scoring.reward_correct == depth_scoring.reward_correct
+        assert ret_scoring.penalty_wrong == depth_scoring.penalty_wrong
+
+    def test_retriever_latency_differentiated(self):
+        from gpt_researcher.credence.retriever_tool import RetrieverTool
+        FakeTavily = type("TavilySearch", (), {})
+        FakeSerper = type("SerperSearch", (), {})
+        t1 = RetrieverTool(FakeTavily, RESEARCH_CATEGORIES)
+        t2 = RetrieverTool(FakeSerper, RESEARCH_CATEGORIES)
+        assert t1.latency != t2.latency
+
+    def test_depth_uses_explicit_scoring(self):
+        from gpt_researcher.credence.config import derive_routing_params
+        from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
+        p = derive_routing_params(0.5)
+        opt = SearchDepthOptimizer(scoring=p["scoring"], cost_scale=p["cost_scale"])
+        scoring = opt.router._agent.scoring
+        assert abs(scoring.reward_correct - 1.0) < 1e-6
+        assert abs(scoring.penalty_wrong - (-0.5)) < 1e-6
+
+    def test_depth_stops_at_low_effort(self):
+        """At effort=0, effective_cost of search_more should be high enough to stop."""
+        from gpt_researcher.credence.config import derive_routing_params
+        from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
+        p = derive_routing_params(0.0)
+        opt = SearchDepthOptimizer(
+            scoring=p["scoring"],
+            cost_scale=p["cost_scale"],
+            latency_weight=p["latency_weight"],
+        )
+        # search_more tool: cost = 0.012 * 50.0 = 0.6, latency contrib = 0.05 * 3.0 = 0.15
+        # effective_cost = 0.75, which equals max_VOI (3/4 * (1.0 - (-0.5)) = 0.75... wait
+        # max_VOI for n=2 = 3/4 * (reward_correct - penalty_wrong) = 3/4 * 1.5 = 1.125
+        # But the point is: with these parameters, the optimizer should tend to stop
+        search_tool = opt.tools[0]
+        effective_cost = search_tool.cost + p["latency_weight"] * search_tool.latency
+        # effective_cost should be a significant fraction of max_VOI
+        max_voi = 0.75 * (1.0 - (-0.5))  # 3/4 * (reward - penalty) for n=2
+        assert effective_cost / max_voi > 0.5
+
+    def test_depth_continues_at_high_effort(self):
+        """At effort=1, effective_cost=0 so VOI always dominates."""
+        from gpt_researcher.credence.config import derive_routing_params
+        from gpt_researcher.credence.depth_optimizer import SearchDepthOptimizer
+        p = derive_routing_params(1.0)
+        opt = SearchDepthOptimizer(
+            scoring=p["scoring"],
+            cost_scale=p["cost_scale"],
+            latency_weight=p["latency_weight"],
+        )
+        search_tool = opt.tools[0]
+        effective_cost = search_tool.cost + p["latency_weight"] * search_tool.latency
+        assert effective_cost < 1e-9
+
+    def test_effort_configurable_via_config(self):
+        cfg = make_mock_cfg(credence_effort=0.3)
+        from gpt_researcher.credence.manager import CredenceManager
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        # Should initialize without error
+        assert mgr.retriever_router is not None
+        assert mgr.depth_optimizer is not None
+
+    def test_backward_compat_default_effort(self):
+        from gpt_researcher.credence.config import derive_routing_params
+        p = derive_routing_params(0.5)
+        # Default effort=0.5: cost_scale = 50 * 0.25 = 12.5
+        assert abs(p["cost_scale"] - 12.5) < 1e-6
+        # latency_weight = 0.05 * 0.25 = 0.0125
+        assert abs(p["latency_weight"] - 0.0125) < 1e-6

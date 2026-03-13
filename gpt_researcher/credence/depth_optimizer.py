@@ -27,7 +27,14 @@ _PRIOR_STRENGTH = 10.0
 class SearchMoreTool:
     """Tool that votes for continuing search when context seems insufficient."""
 
-    def __init__(self, categories: tuple[str, ...] = RESEARCH_CATEGORIES):
+    def __init__(
+        self,
+        categories: tuple[str, ...] = RESEARCH_CATEGORIES,
+        cost_scale: float = 1.0,
+        search_cost: float = 0.012,
+    ):
+        self._cost_scale = cost_scale
+        self._search_cost = search_cost
         prior = 0.6
         self._cov_alpha = np.full(len(categories), prior * _PRIOR_STRENGTH, dtype=np.float64)
         self._cov_beta = np.full(len(categories), (1.0 - prior) * _PRIOR_STRENGTH, dtype=np.float64)
@@ -38,7 +45,7 @@ class SearchMoreTool:
 
     @property
     def cost(self) -> float:
-        return 0.01  # Approximate cost of one more search batch
+        return self._search_cost * self._cost_scale
 
     @property
     def latency(self) -> float:
@@ -120,14 +127,22 @@ class SearchDepthOptimizer:
         self,
         categories: tuple[str, ...] = RESEARCH_CATEGORIES,
         latency_weight: float = 0.0,
+        scoring: object | None = None,
+        cost_scale: float = 1.0,
     ):
         self._categories = categories
-        self._tools: list[Tool] = [SearchMoreTool(categories), StopAndWriteTool(categories)]
-        self._router = Router(
-            tools=self._tools,
-            categories=categories,
-            latency_weight=latency_weight,
-        )
+        self._tools: list[Tool] = [
+            SearchMoreTool(categories, cost_scale=cost_scale),
+            StopAndWriteTool(categories),
+        ]
+        router_kwargs: dict = {
+            "tools": self._tools,
+            "categories": categories,
+            "latency_weight": latency_weight,
+        }
+        if scoring is not None:
+            router_kwargs["scoring"] = scoring
+        self._router = Router(**router_kwargs)
 
     def should_continue_searching(
         self,

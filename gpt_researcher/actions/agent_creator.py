@@ -59,7 +59,16 @@ async def choose_agent(
         )
 
         agent_dict = json.loads(response)
-        return agent_dict["server"], agent_dict["agent_role_prompt"]
+        agent_name = agent_dict["server"]
+        agent_role_prompt = agent_dict["agent_role_prompt"]
+
+        if credence_manager and hasattr(credence_manager, 'report_llm_outcome'):
+            from ..credence.feedback import evaluate_agent_selection_quality
+            credence_manager.report_llm_outcome(
+                evaluate_agent_selection_quality(agent_name, agent_role_prompt, query)
+            )
+
+        return agent_name, agent_role_prompt
 
     except Exception as e:
         return await handle_json_error(response)

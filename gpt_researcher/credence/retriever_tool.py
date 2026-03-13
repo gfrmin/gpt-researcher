@@ -86,6 +86,23 @@ _RETRIEVER_COSTS: dict[str, float] = {
     "BoChaSearch": 0.005,
 }
 
+# Approximate latency per retriever query in seconds
+_RETRIEVER_LATENCIES: dict[str, float] = {
+    "TavilySearch": 1.5,
+    "ArxivSearch": 2.0,
+    "GoogleSearch": 1.0,
+    "BingSearch": 1.2,
+    "Duckduckgo": 1.0,
+    "SemanticScholarSearch": 2.5,
+    "PubMedCentralSearch": 2.0,
+    "ExaSearch": 2.0,
+    "SerperSearch": 0.8,
+    "SerpApiSearch": 1.0,
+    "SearchApiSearch": 1.0,
+    "SearxSearch": 1.5,
+    "BoChaSearch": 1.5,
+}
+
 _STOP_WORDS = frozenset({
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
     "have", "has", "had", "do", "does", "did", "will", "would", "shall",
@@ -113,10 +130,11 @@ class RetrieverTool:
     Coverage priors are Beta-distributed and learnable via update_coverage().
     """
 
-    def __init__(self, retriever_class, categories: tuple[str, ...]):
+    def __init__(self, retriever_class, categories: tuple[str, ...], cost_scale: float = 1.0):
         self._retriever_class = retriever_class
         self._class_name = retriever_class.__name__
         self._categories = categories
+        self._cost_scale = cost_scale
         # Build description keywords from class name
         desc = self._class_name.replace("Search", " search").replace("Retriever", " retriever")
         self._desc_keywords = _extract_keywords(desc)
@@ -141,12 +159,11 @@ class RetrieverTool:
 
     @property
     def cost(self) -> float:
-        return _RETRIEVER_COSTS.get(self._class_name, 0.005)
+        return _RETRIEVER_COSTS.get(self._class_name, 0.005) * self._cost_scale
 
     @property
     def latency(self) -> float:
-        # Approximate latency in seconds
-        return 1.0
+        return _RETRIEVER_LATENCIES.get(self._class_name, 1.5)
 
     def query(self, question: str, candidates: tuple[str, ...]) -> int | None:
         """Vote for this retriever if question keywords suggest relevance.

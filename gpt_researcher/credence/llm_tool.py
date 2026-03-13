@@ -12,6 +12,18 @@ import re
 import numpy as np
 from numpy.typing import NDArray
 
+# Task hint to preferred tier mapping for LLM routing votes
+_TASK_HINT_TIER_MAP = {
+    "summarize": "fast",
+    "agent_selection": "fast",
+    "source_curation": "fast",
+    "subtopic_generation": "smart",
+    "introduction_writing": "smart",
+    "conclusion_writing": "smart",
+    "report_writing": "smart",
+    "query_planning": "strategic",
+}
+
 # Task hint to category mapping for LLM routing
 _TASK_CATEGORIES = {
     "summarize": "general",
@@ -75,16 +87,18 @@ class LLMTool:
     the optimal model tier per task. Coverage is Beta-distributed and learnable.
     """
 
-    def __init__(self, tier: str, model_name: str, categories: tuple[str, ...]):
+    def __init__(self, tier: str, model_name: str, categories: tuple[str, ...], cost_scale: float = 1.0):
         """
         Args:
             tier: One of "fast", "smart", "strategic"
             model_name: The actual model name (e.g. "gpt-4o-mini")
             categories: Research category tuple
+            cost_scale: Multiplier converting dollar costs to utility units
         """
         self._tier = tier
         self._model_name = model_name
         self._categories = categories
+        self._cost_scale = cost_scale
 
         # Beta(alpha, beta) per category for learnable coverage
         prior_dict = _LLM_TIER_COVERAGE.get(
@@ -106,7 +120,7 @@ class LLMTool:
 
     @property
     def cost(self) -> float:
-        return _LLM_TIER_COSTS.get(self._tier, 0.005)
+        return _LLM_TIER_COSTS.get(self._tier, 0.005) * self._cost_scale
 
     @property
     def latency(self) -> float:
@@ -114,7 +128,12 @@ class LLMTool:
         return latencies.get(self._tier, 2.0)
 
     def query(self, question: str, candidates: tuple[str, ...]) -> int | None:
-        """Vote for this tier based on question complexity signals.
+        """Vote for this tier based on task_hint extraction.
+
+        The question is formatted as "Task: {task_hint}. {context}" by
+        CredenceManager.route_llm(). Extracts the hint and votes for self
+        if _TASK_HINT_TIER_MAP maps it to this tier, else abstains.
+        Falls back to prompt length heuristic when no hint is found.
 
         Returns the index of this tier in candidates, or None.
         """
@@ -123,23 +142,20 @@ class LLMTool:
         except ValueError:
             return None
 
-        question_kw = _extract_keywords(question)
+        # Extract task_hint from "Task: {hint}. ..."
+        m = re.match(r"Task:\s*(\w+)", question)
+        if m:
+            hint = m.group(1)
+            preferred_tier = _TASK_HINT_TIER_MAP.get(hint)
+            if preferred_tier == self._tier:
+                return idx
+            return None
 
-        # Complexity heuristics
-        complexity_signals = {
-            "fast": {"simple", "summarize", "list", "brief", "short", "quick"},
-            "smart": {"analyze", "compare", "evaluate", "detailed", "comprehensive", "write", "report"},
-            "strategic": {"reason", "logic", "prove", "deduce", "complex", "strategy", "plan"},
-        }
-
-        tier_kw = complexity_signals.get(self._tier, set())
-        if question_kw & tier_kw:
+        # Fallback: prompt length heuristic
+        length = len(question)
+        inferred = "fast" if length < 200 else ("smart" if length <= 1000 else "strategic")
+        if inferred == self._tier:
             return idx
-
-        # Always return a vote for "fast" on unmatched queries (cost optimization)
-        if self._tier == "fast":
-            return idx
-
         return None
 
     def coverage(self, categories: tuple[str, ...]) -> NDArray[np.float64]:

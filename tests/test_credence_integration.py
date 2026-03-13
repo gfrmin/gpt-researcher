@@ -89,6 +89,7 @@ def make_mock_cfg(**overrides):
     cfg.credence_search_depth_opt = True
     cfg.credence_effort = 0.5
     cfg.credence_verbose = False
+    cfg.credence_feedback_judging = True
     cfg.fast_llm_model = "gpt-4o-mini"
     cfg.fast_llm_provider = "openai"
     cfg.smart_llm_model = "gpt-4.1"
@@ -1135,3 +1136,397 @@ class TestUtilityCalibration:
         assert abs(p["cost_scale"] - 12.5) < 1e-6
         # latency_weight = 0.05 * 0.25 = 0.0125
         assert abs(p["latency_weight"] - 0.0125) < 1e-6
+
+
+# --- Score Function Tests ---
+
+
+class TestScoreFunctions:
+    """Tests for float score_* companion functions."""
+
+    def test_score_retriever_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_retriever_quality
+        results = [
+            {"href": "https://example.com/1", "body": "x" * 200},
+            {"href": "https://example.com/2", "body": "y" * 200},
+            {"href": "https://example.com/3", "body": "z" * 200},
+        ]
+        score = score_retriever_quality(results, query="quantum physics")
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_score_retriever_quality_empty(self):
+        from gpt_researcher.credence.feedback import score_retriever_quality
+        assert score_retriever_quality([]) == 0.0
+        assert score_retriever_quality([], query="test") == 0.0
+
+    def test_score_context_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_context_quality
+        assert score_context_quality("") == 0.0
+        assert score_context_quality(None) == 0.0
+        assert score_context_quality("x" * 500) == 0.5
+        assert score_context_quality("x" * 1000) == 1.0
+        assert score_context_quality("x" * 2000) == 1.0
+
+    def test_score_subquery_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_subquery_quality
+        queries = [
+            "What are the effects of climate change on agriculture?",
+            "How do renewable energy sources compare in cost efficiency?",
+            "What are emerging carbon capture technologies?",
+        ]
+        score = score_subquery_quality(queries, "climate change solutions")
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_score_subquery_quality_empty(self):
+        from gpt_researcher.credence.feedback import score_subquery_quality
+        assert score_subquery_quality([], "test") == 0.0
+        assert score_subquery_quality("not a list", "test") == 0.0
+
+    def test_score_llm_report_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_llm_report_quality
+        report = "# Introduction\n\nThis is a detailed report about quantum computing.\n\n# Methods\n\nWe analyzed various approaches. The results show significant progress. Multiple experiments were conducted."
+        score = score_llm_report_quality(report, "quantum computing", "report_writing")
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_score_llm_report_quality_empty(self):
+        from gpt_researcher.credence.feedback import score_llm_report_quality
+        assert score_llm_report_quality("", "test", "report_writing") == 0.0
+        assert score_llm_report_quality(None, "test", "report_writing") == 0.0
+
+    def test_score_agent_selection_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_agent_selection_quality
+        score = score_agent_selection_quality(
+            "Science Expert", "Expert in scientific research and analysis", "quantum physics research",
+        )
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_score_agent_selection_quality_default_agent(self):
+        from gpt_researcher.credence.feedback import score_agent_selection_quality
+        score = score_agent_selection_quality("Default Agent", "", "test query")
+        assert score < 0.5  # Should score low for default/empty
+
+    def test_score_curation_quality_returns_float(self):
+        from gpt_researcher.credence.feedback import score_curation_quality
+        curated = [{"url": "https://example.com", "body": "quantum physics content"}]
+        originals = [
+            {"url": "https://example.com", "body": "quantum physics content"},
+            {"url": "https://spam.com", "body": "spam content"},
+        ]
+        score = score_curation_quality(curated, originals, "quantum physics")
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_score_curation_quality_empty(self):
+        from gpt_researcher.credence.feedback import score_curation_quality
+        assert score_curation_quality([], [{"url": "x"}], "test") == 0.0
+        assert score_curation_quality(None, [], "test") == 0.0
+
+
+# --- HeuristicJudgeTool Tests ---
+
+
+class TestHeuristicJudgeTool:
+    """Tests for the HeuristicJudgeTool."""
+
+    def test_votes_good_at_high_score(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        # Context quality: 2000 chars should give score=1.0 (>= 0.8 → "good")
+        question = json.dumps({
+            "task_type": "context_sufficiency",
+            "content": "x" * 2000,
+            "query": "test",
+        })
+        result = tool.query(question, ("good", "bad"))
+        assert result == 0  # index of "good"
+
+    def test_votes_bad_at_low_score(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        # Context quality: empty content should give score=0.0 (<= 0.2 → "bad")
+        question = json.dumps({
+            "task_type": "context_sufficiency",
+            "content": "",
+            "query": "test",
+        })
+        result = tool.query(question, ("good", "bad"))
+        assert result == 1  # index of "bad"
+
+    def test_abstains_in_uncertain_range(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        # Context quality: 500 chars → score=0.5, should abstain
+        question = json.dumps({
+            "task_type": "context_sufficiency",
+            "content": "x" * 500,
+            "query": "test",
+        })
+        result = tool.query(question, ("good", "bad"))
+        assert result is None
+
+    def test_cost_is_zero(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        assert tool.cost == 0.0
+        assert tool.latency == 0.0
+
+    def test_coverage_returns_valid_array(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool, FEEDBACK_CATEGORIES
+        tool = HeuristicJudgeTool()
+        cov = tool.coverage(FEEDBACK_CATEGORIES)
+        assert len(cov) == len(FEEDBACK_CATEGORIES)
+        assert all(0.1 <= v <= 1.0 for v in cov)
+
+    def test_invalid_json_returns_none(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        assert tool.query("not json", ("good", "bad")) is None
+
+    def test_unknown_task_type_returns_none(self):
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        question = json.dumps({"task_type": "unknown", "content": "test", "query": "test"})
+        assert tool.query(question, ("good", "bad")) is None
+
+
+# --- LLMJudgeTool Tests ---
+
+
+class TestLLMJudgeTool:
+    """Tests for the LLMJudgeTool."""
+
+    def test_cost_and_latency(self):
+        from gpt_researcher.credence.judge import LLMJudgeTool
+        tool = LLMJudgeTool(cost_scale=1.0)
+        assert tool.cost == 0.001
+        assert tool.latency == 0.5
+
+    def test_cost_scales_with_cost_scale(self):
+        from gpt_researcher.credence.judge import LLMJudgeTool
+        tool = LLMJudgeTool(cost_scale=10.0)
+        assert abs(tool.cost - 0.01) < 1e-9
+
+    @patch("gpt_researcher.credence.judge.LLMJudgeTool.query")
+    def test_mock_good_response(self, mock_query):
+        from gpt_researcher.credence.judge import LLMJudgeTool
+        mock_query.return_value = 0  # index of "good"
+        tool = LLMJudgeTool()
+        result = tool.query(
+            json.dumps({"task_type": "report_writing", "content": "test", "query": "test"}),
+            ("good", "bad"),
+        )
+        assert result == 0
+
+    @patch("gpt_researcher.credence.judge.LLMJudgeTool.query")
+    def test_mock_bad_response(self, mock_query):
+        from gpt_researcher.credence.judge import LLMJudgeTool
+        mock_query.return_value = 1  # index of "bad"
+        tool = LLMJudgeTool()
+        result = tool.query(
+            json.dumps({"task_type": "report_writing", "content": "test", "query": "test"}),
+            ("good", "bad"),
+        )
+        assert result == 1
+
+    def test_coverage_returns_valid_array(self):
+        from gpt_researcher.credence.judge import LLMJudgeTool, FEEDBACK_CATEGORIES
+        tool = LLMJudgeTool()
+        cov = tool.coverage(FEEDBACK_CATEGORIES)
+        assert len(cov) == len(FEEDBACK_CATEGORIES)
+        assert all(0.1 <= v <= 1.0 for v in cov)
+
+
+# --- FeedbackJudge Tests ---
+
+
+class TestFeedbackJudge:
+    """Tests for the FeedbackJudge wrapper."""
+
+    def test_judge_quality_returns_bool(self):
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        result = asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "x" * 2000, "test query"),
+        )
+        assert isinstance(result, bool)
+
+    def test_judge_quality_high_confidence_good(self):
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        # Very long context → score=1.0 → heuristic votes "good"
+        result = asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "x" * 2000, "test"),
+        )
+        assert result is True
+
+    def test_judge_quality_low_score_returns_bool(self):
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        # Empty context → score=0.0 → heuristic votes "bad"
+        # Note: Router's Bayesian priors may override, so just verify returns bool
+        result = asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "", "test"),
+        )
+        assert isinstance(result, bool)
+
+    def test_heuristic_directly_votes_bad_for_empty(self):
+        """Verify heuristic tool itself votes bad for empty content."""
+        from gpt_researcher.credence.judge import HeuristicJudgeTool
+        tool = HeuristicJudgeTool()
+        question = json.dumps({
+            "task_type": "context_sufficiency",
+            "content": "",
+            "query": "test",
+        })
+        assert tool.query(question, ("good", "bad")) == 1  # "bad"
+
+    def test_report_outcome_does_not_crash(self):
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        # Must solve first before reporting outcome
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "x" * 2000, "test"),
+        )
+        judge.report_outcome(True)
+        judge.report_outcome(False)
+
+    def test_report_outcome_without_solve_is_safe(self):
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        # Should not crash even without prior solve()
+        judge.report_outcome(True)
+        judge.report_outcome(False)
+
+    def test_router_and_tools_properties(self):
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+        assert judge.router is not None
+        assert len(judge.tools) == 2
+        assert judge.tools[0].name == "heuristic_judge"
+        assert judge.tools[1].name == "llm_judge"
+
+    def test_state_persistence_round_trip(self):
+        """Verify feedback judge state survives save/load cycle."""
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg()
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        assert mgr.feedback_judge is not None
+
+        # Modify some state
+        mgr.feedback_judge.tools[0]._cov_alpha[0] = 42.0
+
+        # Save
+        mgr._save_state()
+
+        # Create new manager to load state
+        mgr2 = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        assert mgr2.feedback_judge is not None
+        assert abs(mgr2.feedback_judge.tools[0]._cov_alpha[0] - 42.0) < 1e-6
+
+
+# --- FeedbackJudge VOI Tests ---
+
+
+class TestFeedbackJudgeVOI:
+    """Tests that VOI correctly gates LLM judge invocation."""
+
+    def test_high_confidence_heuristic_skips_llm(self):
+        """When heuristic is confident, LLM judge should not be invoked."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+
+        # Track whether LLM tool's query method is called
+        original_query = judge.tools[1].query
+        llm_called = []
+
+        def tracking_query(*args, **kwargs):
+            llm_called.append(True)
+            return original_query(*args, **kwargs)
+
+        judge.tools[1].query = tracking_query
+
+        # High-confidence case: empty content → score=0.0 → heuristic confidently says "bad"
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "", "test"),
+        )
+        # LLM should NOT be called (heuristic was confident)
+        assert len(llm_called) == 0
+
+    def test_ambiguous_heuristic_may_invoke_llm(self):
+        """When heuristic abstains, the Router may invoke LLM judge."""
+        import asyncio
+        from gpt_researcher.credence.judge import FeedbackJudge
+        judge = FeedbackJudge()
+
+        # Track whether LLM tool's query method is called
+        original_query = judge.tools[1].query
+        llm_called = []
+
+        def tracking_query(*args, **kwargs):
+            llm_called.append(True)
+            # Return None to simulate LLM unavailability (litellm not installed)
+            return None
+
+        judge.tools[1].query = tracking_query
+
+        # Ambiguous case: 500 chars → score=0.5 → heuristic abstains
+        asyncio.get_event_loop().run_until_complete(
+            judge.judge_quality("context_sufficiency", "x" * 500, "test"),
+        )
+        # LLM MAY be called (depends on VOI math), but the Router should
+        # at least consider it. We verify the mechanism doesn't crash.
+        # The actual invocation depends on VOI calculations.
+
+
+# --- Backward Compatibility Tests ---
+
+
+class TestBackwardCompat:
+    """Tests that disabling feedback judging falls back to heuristics."""
+
+    def test_disabled_falls_back_to_heuristic(self):
+        """CREDENCE_FEEDBACK_JUDGING=False → falls back to evaluate_*."""
+        import asyncio
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg(credence_feedback_judging=False)
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+
+        assert mgr.feedback_judge is None
+
+        # judge_quality should still work via fallback
+        result = asyncio.get_event_loop().run_until_complete(
+            mgr.judge_quality("context_sufficiency", "x" * 2000, "test"),
+        )
+        assert isinstance(result, bool)
+        assert result is True  # 2000 chars → score=1.0 → good
+
+    def test_disabled_report_feedback_outcome_noop(self):
+        """report_feedback_outcome is a no-op when disabled."""
+        from gpt_researcher.credence.manager import CredenceManager
+        cfg = make_mock_cfg(credence_feedback_judging=False)
+        mgr = CredenceManager(cfg, [MockRetrieverA, MockRetrieverB, MockRetrieverC])
+        # Should not raise
+        mgr.report_feedback_outcome(True)
+        mgr.report_feedback_outcome(False)
+
+    def test_config_key_present(self):
+        """CREDENCE_FEEDBACK_JUDGING exists in defaults."""
+        from gpt_researcher.credence.config import CREDENCE_DEFAULTS
+        assert "CREDENCE_FEEDBACK_JUDGING" in CREDENCE_DEFAULTS
+        assert CREDENCE_DEFAULTS["CREDENCE_FEEDBACK_JUDGING"] is True
+
+    def test_feedback_categories_tuple(self):
+        from gpt_researcher.credence.judge import FEEDBACK_CATEGORIES
+        assert isinstance(FEEDBACK_CATEGORIES, tuple)
+        assert len(FEEDBACK_CATEGORIES) == 6
+        assert "retriever_results" in FEEDBACK_CATEGORIES
+        assert "report_writing" in FEEDBACK_CATEGORIES

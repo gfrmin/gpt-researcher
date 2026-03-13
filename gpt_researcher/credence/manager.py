@@ -24,6 +24,7 @@ from .categories import (
 )
 from .config import derive_routing_params, get_credence_config
 from .depth_optimizer import SearchDepthOptimizer
+from .judge import FEEDBACK_CATEGORIES, FeedbackJudge
 from .llm_tool import LLMTool
 from .retriever_tool import RetrieverTool
 
@@ -89,6 +90,16 @@ class CredenceManager:
                 cost_scale=self._cost_scale,
             )
 
+        # Feedback judging: VOI-gated LLM judge
+        self.feedback_judge: FeedbackJudge | None = None
+        if self._cred_cfg["credence_feedback_judging"]:
+            self.feedback_judge = FeedbackJudge(
+                cfg=cfg,
+                cost_scale=self._cost_scale,
+                latency_weight=self._latency_weight,
+                scoring=self._scoring,
+            )
+
         # Load persisted state if it exists
         self._load_state()
 
@@ -97,7 +108,8 @@ class CredenceManager:
                 f"CredenceManager initialized: "
                 f"retriever_routing={self.retriever_router is not None}, "
                 f"llm_routing={self.llm_router is not None}, "
-                f"depth_opt={self.depth_optimizer is not None}"
+                f"depth_opt={self.depth_optimizer is not None}, "
+                f"feedback_judging={self.feedback_judge is not None}"
             )
 
     @property
@@ -327,6 +339,68 @@ class CredenceManager:
             self.depth_optimizer.report_outcome(correct)
             self._save_state()
 
+    async def judge_quality(
+        self,
+        task_type: str,
+        content: str,
+        query: str,
+        originals: str = "[]",
+    ) -> bool:
+        """Judge feedback quality using VOI-gated heuristic + LLM judge.
+
+        Falls back to heuristic-only evaluation when feedback judging is disabled.
+
+        Args:
+            task_type: One of FEEDBACK_CATEGORIES
+            content: The content to judge
+            query: The original research query
+            originals: For source_curation, JSON of original sources
+
+        Returns:
+            True if content is judged "good" quality
+        """
+        if self.feedback_judge:
+            return await self.feedback_judge.judge_quality(task_type, content, query, originals)
+        # Fallback: use heuristic score directly
+        from .feedback import (
+            score_agent_selection_quality,
+            score_context_quality,
+            score_curation_quality,
+            score_llm_report_quality,
+            score_retriever_quality,
+            score_subquery_quality,
+        )
+        import json as _json
+        try:
+            fallback_map = {
+                "retriever_results": lambda: score_retriever_quality(
+                    _json.loads(content), query=query,
+                ),
+                "subquery_generation": lambda: score_subquery_quality(
+                    _json.loads(content), query,
+                ),
+                "report_writing": lambda: score_llm_report_quality(
+                    content, query, "report_writing",
+                ),
+                "agent_selection": lambda: score_agent_selection_quality(
+                    **_json.loads(content), query=query,
+                ),
+                "source_curation": lambda: score_curation_quality(
+                    _json.loads(content), _json.loads(originals), query,
+                ),
+                "context_sufficiency": lambda: score_context_quality(content),
+            }
+            fn = fallback_map.get(task_type)
+            return fn() >= 0.5 if fn else True
+        except Exception:
+            return True
+
+    def report_feedback_outcome(self, correct: bool) -> None:
+        """Report whether the feedback judgment was correct."""
+        if self.feedback_judge:
+            self.feedback_judge.report_outcome(correct)
+            self._save_state()
+
     def _save_state(self) -> None:
         """Persist all router states to disk, including coverage Betas."""
         state = {}
@@ -374,6 +448,18 @@ class CredenceManager:
                 "reliability_table": self.depth_optimizer.router._agent.reliability_table.tolist(),
                 "tool_names": [t.name for t in self.depth_optimizer.router._tools],
                 "categories": list(self._categories),
+                "coverage_alpha": coverage_alpha,
+                "coverage_beta": coverage_beta,
+            }
+
+        if self.feedback_judge:
+            judge_tools = self.feedback_judge.tools
+            coverage_alpha = {t.name: t._cov_alpha.tolist() for t in judge_tools}
+            coverage_beta = {t.name: t._cov_beta.tolist() for t in judge_tools}
+            state["feedback_judge"] = {
+                "reliability_table": self.feedback_judge.router._agent.reliability_table.tolist(),
+                "tool_names": [t.name for t in self.feedback_judge.router._tools],
+                "categories": list(FEEDBACK_CATEGORIES),
                 "coverage_alpha": coverage_alpha,
                 "coverage_beta": coverage_beta,
             }
@@ -463,6 +549,25 @@ class CredenceManager:
                     logger.info("Restored depth optimizer state")
             except (ValueError, KeyError) as e:
                 logger.warning(f"Could not restore depth state: {e}")
+
+        # Feedback judge
+        if "feedback_judge" in state and self.feedback_judge:
+            try:
+                self.feedback_judge.router._agent.reliability_table = np.array(
+                    state["feedback_judge"]["reliability_table"], dtype=np.float64,
+                )
+                cov_alpha = state["feedback_judge"].get("coverage_alpha", {})
+                cov_beta = state["feedback_judge"].get("coverage_beta", {})
+                for tool in self.feedback_judge.tools:
+                    if tool.name in cov_alpha:
+                        tool._cov_alpha = np.array(cov_alpha[tool.name], dtype=np.float64)
+                    if tool.name in cov_beta:
+                        tool._cov_beta = np.array(cov_beta[tool.name], dtype=np.float64)
+                self._refresh_tool_configs(self.feedback_judge.router, self.feedback_judge.tools)
+                if self._verbose:
+                    logger.info("Restored feedback judge state")
+            except (ValueError, KeyError) as e:
+                logger.warning(f"Could not restore feedback judge state: {e}")
 
     def _refresh_tool_configs(self, router: Router, tools) -> None:
         """Refresh Router's cached ToolConfigs from tools' current coverage."""

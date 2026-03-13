@@ -78,8 +78,17 @@ class SourceCurator:
             # Report outcome to credence manager for learning
             cm = getattr(self.researcher, 'credence_manager', None)
             if cm and hasattr(cm, 'report_llm_outcome'):
+                import json as _json
                 from ..credence.feedback import evaluate_curation_quality
-                cm.report_llm_outcome(evaluate_curation_quality(curated_sources, source_data, self.researcher.query))
+                quality = await cm.judge_quality(
+                    "source_curation",
+                    _json.dumps(curated_sources[:5]) if isinstance(curated_sources, list) else "[]",
+                    self.researcher.query,
+                    originals=_json.dumps(source_data[:5]) if isinstance(source_data, list) else "[]",
+                ) if hasattr(cm, 'judge_quality') else evaluate_curation_quality(curated_sources, source_data, self.researcher.query)
+                cm.report_llm_outcome(quality)
+                if hasattr(cm, 'report_feedback_outcome'):
+                    cm.report_feedback_outcome(quality)
 
             print(f"\n\nFinal Curated sources {len(source_data)} sources: {curated_sources}")
 
